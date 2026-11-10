@@ -178,6 +178,7 @@ Available constructions:
 | :-- | :-- | :-- |
 | `sector_etf_corr` | 11 sector ETFs, edges = rolling return correlation; exercises the pipeline | [docs/graphs/sector_etf_corr.md](docs/graphs/sector_etf_corr.md) |
 | `macro_sensitivity` | sector ETFs + 5 macro nodes (rates, credit, VIX, oil, gold), edges = rolling ridge betas; its macro dataset is built by `gnns build-data` while selected | [docs/graphs/macro_sensitivity.md](docs/graphs/macro_sensitivity.md) |
+| `glasso_corr` | 11 sector ETFs, sparse edges = graphical lasso partial correlations of daily returns, weighted by magnitude | [docs/graphs/glasso_corr.md](docs/graphs/glasso_corr.md) |
 
 1. The team default construction is `graph: <name>` in `config/config.yaml`. To try another
    one locally, put `graph: <name>` in `config/machine.yaml` (see Setup). Everything

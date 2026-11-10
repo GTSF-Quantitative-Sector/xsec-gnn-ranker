@@ -1,0 +1,84 @@
+# glasso_corr
+
+Config: [`config/graphs/glasso_corr.yaml`](../../config/graphs/glasso_corr.yaml).
+Builder: `residual_glasso` ([`src/gnns/graphs/glasso.py`](../../src/gnns/graphs/glasso.py)).
+
+## Hypothesis
+
+Co-movement between names beyond what the market explains carries cross-sectional signal:
+a name's neighbors in the partial-correlation graph help rank it. Graph lift (the model's
+test IC minus its matched MLP's) measures it. This is Phase 1 of the correlation track;
+each name's strongest neighbors later become the candidate leader pool for the Phase 2
+lead-lag network, which has to beat this construction's held-out rank IC.
+
+## Nodes, edges, features
+
+- **Nodes:** the 11 GICS sector ETFs (`config/universes/sector_etfs.txt`), one node type
+  `equity`. Every node is a target. A node enters once it has `features.min_history_bars`
+  of history, so XLRE and XLC join later than the rest.
+- **Edges:** at each `t`, daily close-to-close returns over the last `window_bars` returns,
+  optionally regressed on a market series first (`market`). Graphical lasso on their
+  correlation matrix gives a sparse precision matrix P, and every pair with a nonzero
+  partial correlation `pcorr_ij = -P_ij / sqrt(P_ii * P_jj)` gets one undirected edge, stored
+  in both directions, type `partial_corr`. `edge_weight = |pcorr|`. Edge columns: `pcorr`
+  (signed) and `corr` (the plain correlation graphical lasso started from). Neither reaches
+  the model unless listed in `model_edge_attrs`.
+- **Node features:** the graph file's `features.list` (momentum 20 and 60, volatility 20).
+  The builder adds no columns and marks none prescaled. The project plan's fundamentals and
+  regime state are not in the FeatureEngine yet.
+
+## Datasets needed
+
+- `sector_etfs` prices (`gnns build-data`).
+- `benchmarks` prices for the backtest (SPY, BIL).
+- No extra `sources:`.
+
+## Params
+
+| Param | Meaning |
+| :-- | :-- |
+| `window_bars` | returns per estimate. Must be `<= features.min_history_bars`, which `build_snapshots` checks. |
+| `alpha` | graphical lasso penalty on the correlation matrix. Larger is usually sparser, but on highly correlated data the edge count is not monotone in it. |
+| `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. |
+| `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. |
+
+If graphical lasso fails to converge at `alpha`, the builder retries at double the alpha
+(up to 1, an empty graph) and logs a warning with the date. Many warnings on a new universe
+mean the solver settings in `stats.glasso_partial_corr` need changing, not the alpha.
+
+## Limitations
+
+- 11 nodes. Cross-sectional IC on 11 names is noisy, and the held-out period is sized for
+  a mean IC of about 0.05 (`docs/RESEARCH_PROTOCOL.md`). This construction is meant for
+  the point-in-time stock universe (#1); on ETFs it shows the builder works.
+- `alpha` binds weakly on these ETFs: each node keeps about 5 to 6 of its 10 possible
+  neighbors at alpha 0.1, 0.3 and 0.5.
+- The project plan residualizes on the market first. The default skips it, because on
+  planted data partial correlation alone did as well at 50 names and better than a
+  leave-one-out mean on small universes (`src/gnns/graphs/CLAUDE.md`). That test has one
+  market factor with equal betas; recheck on stocks. A true market series (SPY through
+  `load_sources`) is not implemented.
+- Snapshots are rebuilt in memory every run. 818 snapshots on 11 nodes take about 12
+  seconds, and one fit on 50 names about 1 second. The cost grows roughly with the cube of
+  the node count, so hundreds of stocks need timing first.
+
+## Status
+
+Phase 1 builder, run on sector ETFs only. Tuning (`window_bars`, `alpha`, `market`) and the
+held-out score wait for the stock universe (#1).
+
+Sector-ETF runs, 2026-11-10: search folds only, 3 seeds each, default config unless named.
+Means over seeds; lift is the model's test IC minus its matched MLP's on the same run, with
+its standard deviation across seeds.
+
+| Setting | Model val IC | Test IC, model | Test IC, MLP | Test IC lift |
+| :-- | --: | --: | --: | --: |
+| `glasso_corr`, `gatv2` | 0.114 | -0.004 | -0.007 | +0.003 (sd 0.009) |
+| `glasso_corr`, `graphsage` | 0.106 | -0.005 | -0.007 | +0.002 (sd 0.012) |
+| `glasso_corr`, `market: universe_mean` | 0.122 | +0.002 | -0.007 | +0.009 (sd 0.012) |
+| `sector_etf_corr` (fully connected) | 0.112 | -0.010 | -0.010 | +0.000 (sd 0.010) |
+
+No signal and no graph lift beyond seed noise: every run's test IC has |t| < 1.4, and the
+MLP alone is no better. `universe_mean` has the highest validation IC, but by less than the
+spread across seeds, and it lost on planted data, so the default stays `none` until the
+stock universe can decide. As expected on 11 names; the builder works end to end.

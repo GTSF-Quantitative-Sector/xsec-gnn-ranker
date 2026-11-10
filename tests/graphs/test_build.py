@@ -50,6 +50,14 @@ def test_snapshots_every_k_bars_once_nodes_are_eligible(tmp_path):
     assert all(s.edge_index.shape == (2, 6) for s in snaps)
 
 
+def test_glasso_builder_runs_from_config(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["graph"] |= {"builder": "residual_glasso", "params": {"window_bars": 5, "alpha": 0.1}}
+    snaps = build_snapshots(cfg).snapshots
+    assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
+    assert all(s.edge_type_names == ("partial_corr",) for s in snaps)
+
+
 def test_history_shorter_than_price_window_raises(tmp_path):
     with pytest.raises(ValueError, match="partial windows"):
         build_snapshots(_cfg(tmp_path, window_bars=10, min_history_bars=5))

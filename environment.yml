@@ -13,6 +13,7 @@ dependencies:
   - python-dotenv=1.2.4
   - pyyaml=6.0.3
   - requests=2.34.2
+  - scikit-learn=1.9.1     # graphical lasso (gnns.graphs.stats)
   - pytest=9.1.1
   - ruff=0.17.0
   - pyright=1.1.414

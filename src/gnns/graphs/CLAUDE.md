@@ -46,6 +46,42 @@ correlation builder that exercises the pipeline end to end.
 - The sector-ETF builder is fully connected. Real builders on large universes must
   sparsify (graphical lasso, top-k): 1,500 fully connected nodes is ~2.25M edges/snapshot.
 
+## Graphical lasso builder (`residual_glasso`, `glasso.py`)
+
+- The math is plain numpy in `stats.py` (`residualize`, `leave_one_out_mean`,
+  `glasso_partial_corr`), so the Phase 2 lead-lag builder can call the same functions.
+- Input to graphical lasso is a correlation matrix, so `alpha` does not depend on volatility.
+- `edge_weight = |pcorr|`; `edge_attr` holds signed `pcorr` and `corr` for analysis. Only
+  edge weight reaches the model unless `model_edge_attrs` lists them.
+- **`market: none` is the default.** Partial correlation conditions each pair on every
+  other node, and together they span the market, so no market series is needed. Planted
+  pair, 60 bars, alpha 0.05; how often the pair beats the strongest false edge (none /
+  leave-one-out mean / true market), pair factor at full strength, then half:
+  N=5, 20 draws: 20, 0, 20 and 16, 0, 20. N=11, 20 draws: 20, 11, 20 and 16, 0, 18.
+  N=50, 10 draws: 10, 10, 10 and 8, 4, 7.
+  A leave-one-out mean of a few names contains their shared factor, so it hides their edge
+  and creates false ones (mostly negative: on the 11 ETFs, 77% of edges are negative with
+  `universe_mean`, 5% with `none`). It stays as a variant. A true market series (SPY through
+  `load_sources`) was ahead of `none` only on small, weak-signal draws. The test has one
+  market factor, equal betas and independent noise; recheck on the stock universe, where
+  betas differ and sectors add factors. A run of this test before the solver fix below
+  showed `none` failing at 50 names: that was the alpha fallback emptying the graph.
+- **Solver settings matter.** sklearn's defaults (100 iterations, `enet_tol` 1e-4) failed to
+  converge on about a third of ETF windows, whose returns correlate around 0.6; the alpha
+  fallback then often reached 1, an empty graph. 1,000 iterations with `enet_tol` 1e-6
+  converged on all but 2 of about 3,300 snapshots. A fallback logs a warning: if many
+  appear on a new universe, fix the solver settings rather than accepting the larger alpha.
+- `alpha` binds weakly on highly correlated data. On ETFs with `market: none`, each node has
+  about 5 to 6 of 10 possible neighbors at 0.1, 0.3 and 0.5, and the edge count is not
+  monotone in alpha within a year. These are real values, not rounding: 2 to 3% of nonzero
+  entries are below 0.01 at those alphas. Tune `alpha` on the stock universe; 60 bars of
+  pure noise on 200 names still gives 2,100 edges at 0.2, so it will need to be larger there.
+- Speed: 818 snapshots on 11 nodes build in about 12 seconds. At 50 names one fit takes
+  about 1 second (2 threads, idle priority on a busy machine). Graphical lasso cost grows
+  roughly with the cube of the node count, so time 500 names before the stock-universe run;
+  if it is slow, consider a larger alpha, splitting the problem into the connected blocks
+  of |corr| > alpha (exact for graphical lasso), or the snapshot cache below.
+
 ## Open questions
 
 - Snapshots are built in memory at the start of each run; there is no disk cache. When a

@@ -1,0 +1,103 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import polars as pl
+import pytest
+
+from gnns.data import features
+from gnns.graphs.glasso import ResidualGlassoBuilder
+from gnns.graphs.stats import glasso_partial_corr, leave_one_out_mean, residualize
+
+FEATURES_CFG = {"min_history_bars": 30, "list": [{"name": "momentum", "bars": 5}]}
+TICKERS = ("AAA", "BBB", "CCC", "DDD", "EEE")
+
+
+def _prices(n_bars: int = 80) -> pl.DataFrame:
+    """A market factor in every name, plus a shared factor in AAA and BBB only."""
+    rng = np.random.default_rng(3)
+    t0 = datetime(2024, 1, 1, 16, tzinfo=ZoneInfo("America/New_York"))
+    market, pair = rng.normal(0, 0.01, n_bars), rng.normal(0, 0.01, n_bars)
+    rows = []
+    for k in TICKERS:
+        rets = market + rng.normal(0, 0.005, n_bars) + (pair if k in ("AAA", "BBB") else 0)
+        closes = 100 * np.cumprod(1 + rets)
+        rows += [(t0 + timedelta(days=i), k, float(closes[i])) for i in range(n_bars)]
+    return pl.DataFrame(rows, schema=["timestamp", "ticker", "close"], orient="row")
+
+
+def _builder(prices: pl.DataFrame, **params) -> ResidualGlassoBuilder:
+    inputs = {"prices": prices, "features": features.compute(prices, FEATURES_CFG)}
+    params = {"window_bars": 30, "alpha": 0.05} | params
+    return ResidualGlassoBuilder(inputs, prices["timestamp"].unique(), **params)
+
+
+def test_edges_are_nonzero_partial_correlations_both_ways():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    s = _builder(prices, market="universe_mean").build(t)
+
+    wide = prices.pivot(on="ticker", index="timestamp", values="close").sort("timestamp")
+    closes = wide.select(TICKERS).to_numpy()[-31:]
+    rets = closes[1:] / closes[:-1] - 1
+    est = glasso_partial_corr(residualize(rets, leave_one_out_mean(rets)), 0.05, 0.9)
+
+    assert s.node_ids.tolist() == list(TICKERS)
+    assert s.edge_attr_names.tolist() == ["pcorr", "corr"]
+    assert s.edge_index.shape[1] == 2 * (est.pcorr != 0).sum() // 2
+    src, dst = s.edge_index
+    assert s.edge_attr[:, 0] == pytest.approx(est.pcorr[src, dst], abs=1e-6)
+    assert s.edge_attr[:, 1] == pytest.approx(est.corr[src, dst], abs=1e-6)
+    assert s.edge_weight == pytest.approx(np.abs(s.edge_attr[:, 0]))
+    e = s.edge_index.shape[1] // 2
+    assert np.array_equal(s.edge_index[:, :e], s.edge_index[::-1, e:])
+
+
+def test_the_planted_pair_is_the_strongest_edge():
+    # market: none. A leave-one-out mean of 4 names would carry half the pair's shared
+    # factor into the others' residuals and hide the edge.
+    prices = _prices()
+    s = _builder(prices, market="none").build(prices["timestamp"].sort()[-1])
+    top = s.edge_index[:, np.argmax(s.edge_weight)]
+    assert sorted(s.node_ids[top].tolist()) == ["AAA", "BBB"]
+
+
+def test_market_none_is_the_default_and_uses_raw_returns():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    s = _builder(prices).build(t)
+    wide = prices.pivot(on="ticker", index="timestamp", values="close").sort("timestamp")
+    closes = wide.select(TICKERS).to_numpy()[-31:]
+    est = glasso_partial_corr(closes[1:] / closes[:-1] - 1, 0.05, 0.9)
+    assert s.edge_attr[:, 0] == pytest.approx(est.pcorr[s.edge_index[0], s.edge_index[1]])
+
+
+def test_node_with_too_few_returns_is_scored_without_edges():
+    prices = _prices()
+    axis = prices["timestamp"].unique().sort()
+    gaps = axis[-20:-15]  # 5 missing closes -> 6 missing returns of the last 30
+    prices = prices.filter(
+        ~((pl.col("ticker") == "EEE") & pl.col("timestamp").is_in(gaps.to_list()))
+    )
+    s = _builder(prices).build(axis[-1])
+    e = int(np.flatnonzero(s.node_ids == "EEE")[0])
+    assert s.target_mask[e]
+    assert not (s.edge_index == e).any()
+    assert (s.edge_index.shape[1]) > 0  # the other nodes still link
+
+
+def test_no_lookahead_truncating_the_future_changes_nothing():
+    prices = _prices()
+    t = prices["timestamp"].sort().unique()[50]
+    full = _builder(prices).build(t)
+    truncated = _builder(prices.filter(pl.col("timestamp") <= t)).build(t)
+    for name in ("node_ids", "x", "edge_index", "edge_weight", "edge_attr"):
+        assert np.array_equal(getattr(full, name), getattr(truncated, name))
+
+
+@pytest.mark.parametrize(
+    "params", [{"market": "SPY"}, {"alpha": 0}, {"min_coverage": 1.5}, {"window_bars": 2}]
+)
+def test_bad_params_raise(params):
+    with pytest.raises(ValueError):
+        _builder(_prices(), **params)
