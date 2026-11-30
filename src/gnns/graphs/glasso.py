@@ -127,29 +127,28 @@ class ResidualGlassoBuilder(GraphBuilder):
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
-        # window_bars returns need window_bars + 1 closes; persistence adds the earlier
-        # windows, each persist_step bars before the next.
+        # window_bars returns need window_bars + 1 closes. Persistence adds the earlier
+        # windows, each persist_step bars before the next, and the node sets on their dates.
         extra = (self.persist_windows - 1) * self.persist_step
-        return {"prices": self.window_bars + extra + 1, "features": 1}
+        return {"prices": self.window_bars + extra + 1, "features": extra + 1}
 
     def build_at(self, t: datetime, inputs: dict[str, pl.DataFrame]) -> GraphSnapshot:
-        feats = inputs["features"].sort("ticker")
+        feats = inputs["features"].filter(pl.col("timestamp") == t).sort("ticker")
         nodes = feats["ticker"].to_list()
         static = [c for c in feats.columns if c not in ("timestamp", "ticker")]
         closes = price_panel(inputs["prices"], nodes)
         est = self._estimate(t, closes, 0)
         pcorr = est.pcorr
         if self.persist_windows > 1:
-            # Keep an edge only if it is also in enough of the earlier windows (all end by t;
-            # each is a window an earlier snapshot already solved, so the cache has it).
+            # Keep an edge only if it is also in enough of the earlier windows (all end by t).
             seen = (pcorr != 0).astype(np.int64)
             for back in range(1, self.persist_windows):
-                seen += self._estimate(t, closes, back * self.persist_step).pcorr != 0
+                seen += self._earlier_edges(inputs, nodes, back * self.persist_step)
             pcorr = np.where(seen >= self.persist_min, pcorr, 0.0)
         # Network momentum columns; a node with no neighbor gets the column's median.
         momentum = [neighbor_momentum(pcorr, closes, k) for k in self.neighbor_momentum]
         momentum = [np.where(np.isnan(m), _median_or_zero(m), m) for m in momentum]
-        centralities = [centrality(pcorr, kind) for kind in self.centrality]
+        centralities = [centrality(pcorr, kind, est.used) for kind in self.centrality]
         feature_names = (
             static
             + [f"nbr_mom_{k}" for k in self.neighbor_momentum]
@@ -187,6 +186,30 @@ class ResidualGlassoBuilder(GraphBuilder):
             edge_attr=edge_attr,
             edge_attr_names=np.array(["pcorr", "corr"]),
         )
+
+    def _earlier_edges(
+        self, inputs: dict[str, pl.DataFrame], nodes: list[str], back: int
+    ) -> np.ndarray:
+        """[nodes, nodes] bool: the edges of the estimate `back` bars before t, made on that
+        date's own node set, exactly as that date's snapshot made it. So when `back` is a
+        multiple of `horizon_bars` the solve is a cache hit even if nodes joined or left
+        since. A node that wasn't eligible then has no edges in it."""
+        n = len(nodes)
+        out = np.zeros((n, n), dtype=bool)
+        dates = inputs["prices"]["timestamp"].unique().sort()
+        if back >= len(dates):
+            return out
+        day = dates[len(dates) - 1 - back]
+        feats = inputs["features"].filter(pl.col("timestamp") == day)
+        then = feats["ticker"].sort().to_list()
+        if not then:
+            return out
+        est = self._estimate(day, price_panel(inputs["prices"], then), back)
+        pos = {k: i for i, k in enumerate(then)}
+        here = np.array([k in pos for k in nodes], dtype=bool)
+        idx = np.array([pos[k] for k in nodes if k in pos], dtype=np.int64)
+        out[np.ix_(here, here)] = est.pcorr[np.ix_(idx, idx)] != 0
+        return out
 
     def _estimate(self, t: datetime, closes: np.ndarray, back: int) -> PartialCorr:
         """The estimate on the window ending `back` bars before the last row of `closes`."""

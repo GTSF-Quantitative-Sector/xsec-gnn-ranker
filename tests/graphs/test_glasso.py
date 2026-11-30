@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 from gnns.data import features
+from gnns.graphs import cache
 from gnns.graphs.glasso import ResidualGlassoBuilder
 from gnns.graphs.stats import (
     centrality,
@@ -159,6 +160,26 @@ def test_persistence_keeps_the_edges_present_in_enough_windows():
         _builder(prices).build(t)
     )
     assert _builder(prices, persist_windows=3).lookbacks()["prices"] == 31 + 10
+
+
+def test_persistence_reuses_earlier_snapshots_solves_after_a_node_joins(monkeypatch):
+    """Earlier windows are estimated on their own date's nodes, as those snapshots were, so a
+    node that joined since doesn't make them new solves (S&P 500 membership changes)."""
+    prices = _prices()
+    ts = prices["timestamp"].unique().sort()
+    # EEE's first bar is bar 15, so it becomes eligible (30 bars of history) at bar 45.
+    prices = prices.filter((pl.col("ticker") != "EEE") | (pl.col("timestamp") >= ts[15]))
+    solves = []
+    real = cache.glasso_precision
+    monkeypatch.setattr(cache, "glasso_precision", lambda *a: solves.append(a) or real(*a))
+    b = _builder(prices, persist_windows=3, persist_min=2)
+    assert "EEE" not in b.build(ts[42]).node_ids  # snapshots 5 bars apart, as the windows
+    for i in (47, 52):
+        before = len(solves)
+        assert "EEE" in b.build(ts[i]).node_ids
+        # Only that date's own window is new; the two before it are earlier snapshots'
+        # solves, the one at bar 42 made without EEE.
+        assert len(solves) - before == 1
 
 
 def test_persistence_sees_no_future():
