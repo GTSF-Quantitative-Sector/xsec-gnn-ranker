@@ -82,7 +82,8 @@ before loading any data and print the expected list if they differ.
 - The graph file repeats `seq_bars` and the channel count, and lists every sequence column.
   A pattern in `extra_model_features` (a shared Dataset change) would remove the list.
 - Snapshot building is dominated by graphical lasso: 818 snapshots on 11 nodes take about
-  11 seconds, as for `glasso_corr`.
+  11 seconds, as for `glasso_corr`. With the same estimate settings as `glasso_corr`, the
+  build reuses its cached solves (`.cache/glasso/`), which matters at S&P 500 size.
 
 ## Status
 

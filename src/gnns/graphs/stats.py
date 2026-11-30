@@ -1,6 +1,7 @@
 """Vectorized statistics shared by graph builders."""
 
 import warnings
+from collections.abc import Callable
 from typing import NamedTuple
 
 import numpy as np
@@ -65,23 +66,24 @@ class PartialCorr(NamedTuple):
     pcorr: np.ndarray  # [N, N] partial correlations, zero diagonal; 0 = no edge
     corr: np.ndarray  # [N, N] the correlation matrix graphical lasso started from
     used: np.ndarray  # [N] bool: columns that entered the estimate (others are all 0)
-    alpha: float  # penalty actually used: the requested one, or larger if it failed
+    solver: str  # "cd" (sklearn), "admm" or "admm-unconverged" (glasso_precision)
+
+
+Solve = Callable[[np.ndarray, float, int], tuple[np.ndarray, str]]  # (emp, alpha, returns)
 
 
 def glasso_partial_corr(
-    rets: np.ndarray, alpha: float, min_coverage: float, max_iter: int = 1000
+    rets: np.ndarray, alpha: float, min_coverage: float, solve: Solve | None = None
 ) -> PartialCorr:
     """Sparse partial correlations of the columns of `rets` [bars, nodes] by graphical lasso.
 
     A column enters if at least `min_coverage` of its rows are finite and it has variance.
     Each is standardized over its finite rows and its gaps set to 0 (the mean), so the input
-    is a correlation matrix and `alpha` does not depend on volatility. sklearn's defaults
-    (100 iterations, inner tolerance 1e-4) failed on about a third of sector-ETF windows,
-    whose returns correlate around 0.6; these settings converged on all 164 test windows
-    and fell back on 2 of about 3,300 snapshots in full builds. If the solver fails,
-    `alpha` doubles until it converges; at `alpha >= 1` every off-diagonal entry is zero,
-    which always converges.
+    is a correlation matrix and `alpha` does not depend on volatility. `solve(emp, alpha,
+    returns)` gives the precision matrix and the solver used: `glasso_precision` by
+    default, or a cached version of it (`gnns.graphs.cache`).
     """
+    solve = solve or glasso_precision
     n_bars, n = rets.shape
     finite = np.isfinite(rets)
     vals = np.where(finite, rets, np.nan)
@@ -92,7 +94,7 @@ def glasso_partial_corr(
     used = (finite.sum(axis=0) >= min_coverage * n_bars) & (spread > 0)
     pcorr, corr = np.zeros((n, n)), np.zeros((n, n))
     if used.sum() < 2:
-        return PartialCorr(pcorr, corr, used, alpha)
+        return PartialCorr(pcorr, corr, used, "cd")
 
     sub = rets[:, used]
     z = np.where(np.isfinite(sub), (sub - np.nanmean(sub, axis=0)) / sd[used], 0.0)
@@ -100,22 +102,68 @@ def glasso_partial_corr(
     d = np.sqrt(np.diag(gram))
     emp = gram / np.outer(d, d)
 
-    while True:
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", ConvergenceWarning)
-                _, precision = graphical_lasso(emp, alpha, max_iter=max_iter, enet_tol=1e-6)
-            break
-        except (FloatingPointError, ConvergenceWarning):
-            if alpha >= 1:
-                raise
-            alpha = min(2 * alpha, 1.0)
-
-    p = (precision + precision.T) / 2
+    p, solver = solve(emp, alpha, n_bars)
     dp = np.sqrt(np.diag(p))
     sub_pcorr = -p / np.outer(dp, dp)
     np.fill_diagonal(sub_pcorr, 0.0)
     idx = np.flatnonzero(used)
     pcorr[np.ix_(idx, idx)] = sub_pcorr
     corr[np.ix_(idx, idx)] = emp
-    return PartialCorr(pcorr, corr, used, alpha)
+    return PartialCorr(pcorr, corr, used, solver)
+
+
+def glasso_precision(emp: np.ndarray, alpha: float, returns: int) -> tuple[np.ndarray, str]:
+    """(precision, solver) for the correlation matrix `emp` of `returns` rows: symmetric,
+    exact zeros off the graph. solver: "cd", "admm" or "admm-unconverged".
+
+    With fewer nodes than returns (11 sector ETFs, 60 returns), sklearn's coordinate
+    descent goes first: fast, and it converges on all but 2 of about 3,300 ETF windows at
+    1,000 iterations and inner tolerance 1e-6 (its defaults failed on a third of them). With
+    as many nodes as returns or more (500 stocks, 60 to 120 returns) `emp` is singular and
+    coordinate descent breaks down at most alphas, sometimes only after all its iterations
+    (minutes at 500 names), so `glasso_admm` goes first there, and is the fallback anywhere
+    coordinate descent fails. Both solve the same problem at the same alpha.
+    """
+    if len(emp) < returns:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", ConvergenceWarning)
+                _, precision = graphical_lasso(emp, alpha, max_iter=1000, enet_tol=1e-6)
+            return (precision + precision.T) / 2, "cd"
+        except (FloatingPointError, ConvergenceWarning):
+            pass
+    precision, converged = glasso_admm(emp, alpha)
+    return (precision + precision.T) / 2, "admm" if converged else "admm-unconverged"
+
+
+def glasso_admm(
+    emp: np.ndarray, alpha: float, tol: float = 1e-5, max_iter: int = 5000, relax: float = 1.6
+) -> tuple[np.ndarray, bool]:
+    """(precision, converged): graphical lasso by ADMM (Boyd et al. 2011, section 6.5).
+
+    Minimizes -log det P + tr(emp P) + alpha * sum_{i != j} |P_ij|, sklearn's objective, so
+    where both converge they agree (same zeros, values within about 1e-4 relative, tested).
+    Each step is one eigendecomposition, so it can't break down on a singular `emp`. `rho`
+    adapts to balance the residuals (section 3.4.1); over-relaxation `relax` (section
+    3.4.3) cut iterations by about 40% at 250 names (118 to 73 at alpha 0.2) with the same
+    graph. Returns the sparse iterate, symmetric with exact zeros.
+    """
+    n = len(emp)
+    off = ~np.eye(n, dtype=bool)
+    zm, u, rho = np.eye(n), np.zeros((n, n)), 1.0
+    for _ in range(max_iter):
+        w, q = np.linalg.eigh(rho * (zm - u) - emp)
+        x = (q * ((w + np.sqrt(w * w + 4 * rho)) / (2 * rho))) @ q.T
+        xr = relax * x + (1 - relax) * zm
+        previous, v = zm, xr + u
+        zm = np.where(off, np.sign(v) * np.maximum(np.abs(v) - alpha / rho, 0.0), v)
+        u = u + xr - zm
+        primal, dual = np.linalg.norm(x - zm), rho * np.linalg.norm(zm - previous)
+        scale = max(np.linalg.norm(x), np.linalg.norm(zm))
+        if primal < tol * scale and dual < tol * np.linalg.norm(rho * u):
+            return zm, True
+        if primal > 10 * dual:
+            rho, u = 2 * rho, u / 2
+        elif dual > 10 * primal:
+            rho, u = rho / 2, 2 * u
+    return zm, False

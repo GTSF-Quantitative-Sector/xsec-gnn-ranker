@@ -47,9 +47,12 @@ baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCO
 | `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. | tunable |
 | `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. | fixed (a data-quality floor) |
 
-If graphical lasso fails to converge at `alpha`, the builder retries at double the alpha
-(up to 1, an empty graph) and logs a warning with the date. Many warnings on a new universe
-mean the solver settings in `stats.glasso_partial_corr` need changing, not the alpha.
+The estimate always uses the requested `alpha`. With fewer nodes than returns, sklearn's
+coordinate descent solves it; with as many nodes as returns or more (an S&P 500 window),
+or wherever coordinate descent fails, an ADMM solver of the same problem does
+(`stats.glasso_precision`). A solve that does not converge logs a warning with the date.
+Solves are cached in `.cache/glasso/` (exact: keyed by their input), so later builds,
+sweep combinations with the same estimate settings and `lead_lag` reuse them.
 
 ## Limitations
 
@@ -63,9 +66,10 @@ mean the solver settings in `stats.glasso_partial_corr` need changing, not the a
   leave-one-out mean on small universes (`src/gnns/graphs/CLAUDE.md`). That test has one
   market factor with equal betas; recheck on stocks. A true market series (SPY through
   `load_sources`) is not implemented.
-- Snapshots are rebuilt in memory every run. 818 snapshots on 11 nodes take about 12
-  seconds, and one fit on 50 names about 1 second. The cost grows roughly with the cube of
-  the node count, so hundreds of stocks need timing first.
+- 818 snapshots on 11 nodes take about 12 seconds. At S&P 500 size one solve took 9 to 75
+  seconds on synthetic returns (shared machine, idle priority), so the first build of each
+  estimate setting takes hours there; the cache makes later ones fast. Timings:
+  `src/gnns/graphs/CLAUDE.md`.
 
 ## Status
 

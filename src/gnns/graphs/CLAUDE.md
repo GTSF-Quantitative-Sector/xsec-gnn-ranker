@@ -65,22 +65,36 @@ correlation builder that exercises the pipeline end to end.
   `load_sources`) was ahead of `none` only on small, weak-signal draws. The test has one
   market factor, equal betas and independent noise; recheck on the stock universe, where
   betas differ and sectors add factors. A run of this test before the solver fix below
-  showed `none` failing at 50 names: that was the alpha fallback emptying the graph.
-- **Solver settings matter.** sklearn's defaults (100 iterations, `enet_tol` 1e-4) failed to
-  converge on about a third of ETF windows, whose returns correlate around 0.6; the alpha
-  fallback then often reached 1, an empty graph. 1,000 iterations with `enet_tol` 1e-6
-  converged on all but 2 of about 3,300 snapshots. A fallback logs a warning: if many
-  appear on a new universe, fix the solver settings rather than accepting the larger alpha.
+  showed `none` failing at 50 names: that was the old alpha fallback emptying the graph.
+- **Solver (`stats.glasso_precision`).** With fewer nodes than returns (the ETFs), sklearn's
+  coordinate descent goes first: its defaults (100 iterations, `enet_tol` 1e-4) failed on a
+  third of ETF windows (returns correlate around 0.6); 1,000 iterations and 1e-6 fail on 2
+  of about 3,300. With as many nodes as returns or more (S&P 500 windows) the correlation
+  matrix is singular: on synthetic stock-like returns at 500 names and 60 returns,
+  coordinate descent failed at alpha 0.1, 0.2 and 0.3, sometimes only after all its
+  iterations (minutes). There, and wherever coordinate descent fails, `glasso_admm` solves
+  the same problem at the same alpha; where both converge they give the same zeros
+  (tested at 12 to 500 names). The old fallback doubled alpha instead, which at 500 names
+  turned 0.1 and 0.2 into 0.4 and 0.3 into 1, an empty graph. A solve that does not
+  converge logs a warning.
+- **Cache (`cache.py`).** Every solve is cached in `.cache/glasso/`, keyed by the exact
+  input matrix, alpha, the number of returns and the solver versions, so a hit is exact.
+  Repeated `gnns train` runs, sweep combinations with the same estimate settings and the
+  lead-lag builder (same estimate) reuse it. `tests/conftest.py` points it at a temp dir.
 - `alpha` binds weakly on highly correlated data. On ETFs with `market: none`, each node has
   about 5 to 6 of 10 possible neighbors at 0.1, 0.3 and 0.5, and the edge count is not
   monotone in alpha within a year. These are real values, not rounding: 2 to 3% of nonzero
   entries are below 0.01 at those alphas. Tune `alpha` on the stock universe; 60 bars of
   pure noise on 200 names still gives 2,100 edges at 0.2, so it will need to be larger there.
-- Speed: 818 snapshots on 11 nodes build in about 12 seconds. At 50 names one fit takes
-  about 1 second (2 threads, idle priority on a busy machine). Graphical lasso cost grows
-  roughly with the cube of the node count, so time 500 names before the stock-universe run;
-  if it is slow, consider a larger alpha, splitting the problem into the connected blocks
-  of |corr| > alpha (exact for graphical lasso), or the snapshot cache below.
+- Speed: 818 snapshots on 11 nodes build in about 12 seconds. Synthetic stock-like returns
+  (2 threads, idle priority on a shared machine, so wall times are inflated): 0.1 s per
+  solve at 100 names, 1 to 4 s at 250, and at 500 names with 60 returns 9 to 19 s where
+  coordinate descent converged and 19 to 75 s by ADMM (before over-relaxation, which
+  cuts its iterations by about 40%); 4 to 17 s with ADMM first at alpha 0.2 to 0.6, where
+  coordinate descent first had taken over 15 minutes at 0.6. Neighbors per node at 500
+  names: 26 to 4 from alpha 0.2 to 0.6 with 60 returns (flat up to 0.4), 26 to 6 from 0.2
+  to 0.5 with 120. Splitting into connected blocks of |corr| > alpha (exact) does not
+  help: at alpha <= 0.3 the whole universe is one block. sklearn 1.9 has no warm start.
 
 ## Lead-lag builder (`lead_lag`, `leadlag.py`)
 
@@ -101,8 +115,9 @@ correlation builder that exercises the pipeline end to end.
 
 ## Open questions
 
-- Snapshots are built in memory at the start of each run; there is no disk cache. When a
-  builder gets slow (e.g. graphical lasso on a large universe), consider caching
-  snapshots to disk keyed by (builder config, dataset manifest sha256, code version).
-  The snapshot schema is required to round-trip through a file losslessly, so a cache
-  needs no schema change.
+- Snapshots are built in memory at the start of each run. Graphical lasso solves, the slow
+  part on a large universe, are cached (`cache.py`); the rest of a build (pivots,
+  features) is not. If another builder gets slow, cache its expensive step the same way
+  (content-addressed, so hits are exact), or cache whole snapshots keyed by (builder
+  config, dataset manifest sha256, code version): the schema round-trips through a file
+  losslessly, so that needs no schema change.

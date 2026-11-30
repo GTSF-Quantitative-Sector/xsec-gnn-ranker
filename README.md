@@ -202,7 +202,9 @@ Available constructions:
    snapshot (and one rebalance) every 5 bars, ≈ weekly on daily data.
 
 3. Run `gnns build-graphs`. It builds every snapshot in memory and prints a summary
-   (count, date range, node and edge counts); nothing is written to disk.
+   (count, date range, node and edge counts). The one thing written to disk is the cache
+   of graphical lasso solves (`.cache/glasso/`, used by `glasso_corr` and `lead_lag`):
+   exact, since it is keyed by each solve's input, and safe to delete at any time.
 
 `min_history_bars` must cover the builder's price window (e.g. `window_bars`); the command
 stops with an error otherwise. A builder can also reject settings it can't work with; that

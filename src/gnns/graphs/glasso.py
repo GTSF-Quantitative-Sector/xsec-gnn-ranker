@@ -21,6 +21,7 @@ import polars as pl
 
 from gnns.data.snapshot import GraphSnapshot, add_reverse_edges
 from gnns.graphs.base import GraphBuilder
+from gnns.graphs.cache import cached_precision
 from gnns.graphs.stats import (
     PartialCorr,
     glasso_partial_corr,
@@ -57,13 +58,14 @@ def price_panel(prices: pl.DataFrame, nodes: list[str], column: str = "close") -
 def window_partial_corr(
     t: datetime, closes: np.ndarray, *, alpha: float, market: str, min_coverage: float
 ) -> PartialCorr:
-    """Graphical lasso partial correlations of the returns in `closes` [bars, nodes]."""
+    """Graphical lasso partial correlations of the returns in `closes` [bars, nodes]; solves
+    go through the disk cache (`gnns.graphs.cache`)."""
     rets = closes[1:] / closes[:-1] - 1
     if market == "universe_mean":
         rets = residualize(rets, leave_one_out_mean(rets))
-    est = glasso_partial_corr(rets, alpha, min_coverage)
-    if est.alpha != alpha:
-        log.warning("%s: graphical lasso converged only at alpha=%g", t, est.alpha)
+    est = glasso_partial_corr(rets, alpha, min_coverage, solve=cached_precision)
+    if est.solver == "admm-unconverged":
+        log.warning("%s: graphical lasso did not converge at alpha=%g", t, alpha)
     return est
 
 

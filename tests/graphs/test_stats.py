@@ -1,7 +1,15 @@
 import numpy as np
 import pytest
+from sklearn.covariance import graphical_lasso
 
-from gnns.graphs.stats import glasso_partial_corr, leave_one_out_mean, pairwise_corr, residualize
+from gnns.graphs import stats
+from gnns.graphs.stats import (
+    glasso_admm,
+    glasso_partial_corr,
+    leave_one_out_mean,
+    pairwise_corr,
+    residualize,
+)
 
 
 def test_matches_pairwise_corrcoef_with_gaps():
@@ -92,8 +100,47 @@ def test_glasso_leaves_out_low_coverage_and_constant_columns():
     assert not est.pcorr[[1, 4]].any() and not est.pcorr[:, [1, 4]].any()
 
 
-def test_glasso_singular_input_raises_alpha_until_it_converges():
-    rets = np.random.default_rng(2).normal(size=(60, 200))  # more columns than rows
-    est = glasso_partial_corr(rets, alpha=0.01, min_coverage=0.9)
-    assert est.alpha > 0.01
+def _factor_returns(bars: int, n: int) -> np.ndarray:
+    """Stock-like returns: a market factor, 11 sector factors and noise (corr 0.25 to 0.45)."""
+    rng = np.random.default_rng(0)
+    sector = rng.integers(0, 11, n)
+    return (
+        rng.uniform(0.7, 1.3, n) * rng.normal(0, 0.010, bars)[:, None]
+        + rng.normal(0, 0.008, (bars, 11))[:, sector]
+        + rng.normal(0, 0.015, (bars, n))
+    )
+
+
+def test_admm_matches_sklearn_where_both_converge():
+    for draws in (_chain(12, 400)[0], _factor_returns(60, 40)):
+        emp = np.corrcoef(draws, rowvar=False)
+        for alpha in (0.05, 0.2):
+            _, sk = graphical_lasso(emp, alpha, max_iter=1000, enet_tol=1e-6)
+            admm, converged = glasso_admm(emp, alpha)
+            assert converged
+            assert np.array_equal(sk != 0, admm != 0)
+            assert np.abs(admm - sk).max() < 1e-3 * np.abs(sk).max()
+
+
+def test_admm_takes_over_at_the_same_alpha_when_coordinate_descent_fails(monkeypatch):
+    # It used to double alpha until something converged, up to an empty graph at 1.
+    rets = _factor_returns(60, 12)
+    cd = glasso_partial_corr(rets, alpha=0.1, min_coverage=0.9)
+
+    def breaks_down(*args, **kwargs):
+        raise FloatingPointError("non SPD result")
+
+    monkeypatch.setattr(stats, "graphical_lasso", breaks_down)
+    admm = glasso_partial_corr(rets, alpha=0.1, min_coverage=0.9)
+    assert (cd.solver, admm.solver) == ("cd", "admm")
+    assert np.array_equal(cd.pcorr != 0, admm.pcorr != 0)
+    assert np.abs(admm.pcorr - cd.pcorr).max() < 1e-3
+
+
+def test_more_nodes_than_returns_goes_straight_to_admm():
+    # Like the S&P 500 on a 60-bar window: the correlation matrix is singular.
+    rets = _factor_returns(40, 80)
+    est = glasso_partial_corr(rets, alpha=0.3, min_coverage=0.9)
+    assert est.solver == "admm"
     assert np.isfinite(est.pcorr).all() and np.array_equal(est.pcorr, est.pcorr.T)
+    assert 0 < (est.pcorr != 0).sum() < 80 * 79  # sparse, not empty
