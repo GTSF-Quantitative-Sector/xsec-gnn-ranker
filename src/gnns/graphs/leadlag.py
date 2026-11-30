@@ -20,7 +20,7 @@ import polars as pl
 from gnns.data.snapshot import GraphSnapshot
 from gnns.graphs.base import GraphBuilder
 from gnns.graphs.glasso import check_params, price_panel, window_partial_corr
-from gnns.graphs.stats import lead_lag_signal
+from gnns.graphs.stats import date_rng, lead_lag_signal
 
 # ret: close to close. open, high, low: relative to the bar's close. volume: log volume
 # minus its mean over the node's window, so ranking it across nodes does not rank size.
@@ -81,6 +81,7 @@ class LeadLagBuilder(GraphBuilder):
         seq_bars: int = SEQ_BARS,
         channels: Sequence[str] = CHANNELS,
         lead_lag_signal: int = 0,
+        random_candidates: bool = False,
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
         if top_n < 1 or seq_bars < 1:
@@ -95,6 +96,7 @@ class LeadLagBuilder(GraphBuilder):
         self.min_coverage, self.top_n = min_coverage, top_n
         self.seq_bars, self.channels = seq_bars, list(channels)
         self.lead_lag_signal = lead_lag_signal
+        self.random_candidates = random_candidates
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
@@ -116,6 +118,11 @@ class LeadLagBuilder(GraphBuilder):
             min_coverage=self.min_coverage,
         )
         src, dst = self._candidates(est.pcorr)
+        pc, cr = est.pcorr[src, dst], est.corr[src, dst]
+        if self.random_candidates:
+            # The control: each follower gets as many candidates, drawn at random from the
+            # other nodes; each keeps the edge columns of the candidate it replaces.
+            src = _random_leaders(src, dst, len(nodes), date_rng(t))
         signal: list[np.ndarray] = []
         if self.lead_lag_signal:
             window = closes[-(self.window_bars + 1) :]
@@ -131,7 +138,6 @@ class LeadLagBuilder(GraphBuilder):
             [feats.select(static).to_numpy(), *signal, self._sequences(prices, nodes, closes)],
             axis=1,
         )
-        pc = est.pcorr[src, dst]
         n = len(nodes)
         return GraphSnapshot(
             timestamp=t,
@@ -146,7 +152,7 @@ class LeadLagBuilder(GraphBuilder):
             edge_weight=np.abs(pc).astype(np.float32),
             edge_type=np.zeros(len(src), dtype=np.int64),
             edge_type_names=("candidate_leader",),
-            edge_attr=np.stack([pc, est.corr[src, dst]], axis=1).astype(np.float32),
+            edge_attr=np.stack([pc, cr], axis=1).astype(np.float32),
             edge_attr_names=np.array(["pcorr", "corr"]),
         )
 
@@ -185,6 +191,19 @@ class LeadLagBuilder(GraphBuilder):
             warnings.simplefilter("ignore", RuntimeWarning)  # a column no node has
             median = np.nanmedian(seq, axis=0)
         return np.where(np.isnan(seq), np.nan_to_num(median), seq)
+
+
+def _random_leaders(
+    src: np.ndarray, dst: np.ndarray, n: int, rng: np.random.Generator
+) -> np.ndarray:
+    """New leaders for the edges `src -> dst`: per follower, as many distinct other nodes
+    as it had candidates, drawn at random (edges stay grouped and ordered by follower)."""
+    out = src.copy()
+    for f in np.unique(dst):
+        slots = np.flatnonzero(dst == f)
+        others = np.delete(np.arange(n), f)
+        out[slots] = rng.choice(others, size=len(slots), replace=False)
+    return out
 
 
 def _median(v: np.ndarray) -> float:

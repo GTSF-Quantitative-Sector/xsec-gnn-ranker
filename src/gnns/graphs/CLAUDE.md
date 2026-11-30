@@ -72,6 +72,10 @@ correlation builder that exercises the pipeline end to end.
   against a sector control before reading them as network signal: on ETFs each ETF's
   running mean of the column carried all of its IC, and market beta accounted for only a
   third of it (`docs/graphs/glasso_corr.md`).
+- `random_edges` (and `lead_lag`'s `random_candidates`): the falsification control.
+  Degree-preserving double edge swaps (`stats.rewire_edges`), values moving with their
+  edge slot, seeded by the date (`stats.date_rng`), so the same draw in every run and no
+  look-ahead. Graph lift counts only if the real graph beats this run, not just the `mlp`.
 - `signed_edges`: edge type 0 `positive`, 1 `negative` by the sign of pcorr, for `rgatv2`.
   The other way to show the model the sign is `model_edge_attrs: [pcorr]` with `gatv2`.
 - **`market: none` is the default.** Partial correlation conditions each pair on every

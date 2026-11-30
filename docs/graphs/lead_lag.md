@@ -64,6 +64,7 @@ baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCO
 | `top_n` | candidate leaders per node: its strongest partial correlations. | tunable |
 | `seq_bars` | bars per node the model reads. Must be `<= features.min_history_bars` and more than the model's `lags`. | fixed: repeated in the model specs and `extra_model_features`, so a grid can't change them together |
 | `channels` | which of `ret`, `open`, `high`, `low`, `volume` to pass, in that order or any other. | fixed, as `seq_bars` |
+| `random_candidates` | `true`: the control run (default `false`). Each follower gets as many candidates as it had, drawn at random from the other nodes, each with the edge columns of the one it replaces. `leadlag` on Phase 1's candidates has to beat `leadlag` on these. Seeded by the date. | fixed: a separate run, never selected by a sweep |
 | `lead_lag_signal` | lags to scan for the statistical baseline (default 0, off). For each candidate pair, the lag d (1 to this) where the follower's return correlates most with the leader's return d bars earlier; the follower's `ll_signal` is its leaders' moves since then, weighted by those correlations (`stats.lead_lag_signal`, after Bennett, Cucuringu and Reinert 2022), and `ll_lag` the typical lag. List them before the sequence columns in `extra_model_features`. `lstm` with `ll_signal` is the rule the learned `leadlag` has to beat. | fixed: changes the column set |
 
 Model arguments (`model:` in the graph file): `lags` (longest lead in bars, `< seq_bars`),

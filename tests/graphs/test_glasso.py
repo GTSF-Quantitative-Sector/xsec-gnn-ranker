@@ -246,3 +246,20 @@ def test_neighbor_momentum_sees_no_future():
 def test_bad_params_raise(params):
     with pytest.raises(ValueError):
         _builder(_prices(), **params)
+
+
+def test_random_edges_keep_degrees_and_values_and_see_no_future():
+    prices = _prices()
+    t = prices["timestamp"].unique().sort()[60]
+    real = _builder(prices, centrality=["degree"]).build(t)
+    rand = _builder(prices, centrality=["degree"], random_edges=True).build(t)
+    n = len(real.node_ids)
+    assert np.array_equal(
+        np.bincount(rand.edge_index[0], minlength=n), np.bincount(real.edge_index[0], minlength=n)
+    )
+    assert sorted(rand.edge_attr[:, 0].tolist()) == sorted(real.edge_attr[:, 0].tolist())
+    assert np.array_equal(rand.x, real.x)  # degree is the one column it can't change
+    truncated = _builder(
+        prices.filter(pl.col("timestamp") <= t), centrality=["degree"], random_edges=True
+    ).build(t)
+    assert np.array_equal(rand.edge_index, truncated.edge_index)

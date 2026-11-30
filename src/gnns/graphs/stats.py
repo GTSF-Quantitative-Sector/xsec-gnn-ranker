@@ -2,6 +2,7 @@
 
 import warnings
 from collections.abc import Callable
+from datetime import datetime
 from typing import NamedTuple
 
 import numpy as np
@@ -87,6 +88,41 @@ def centrality(pcorr: np.ndarray, kind: str, used: np.ndarray | None = None) -> 
         leading = np.abs(np.linalg.eigh(a)[1][:, -1])
         return leading / leading.max()
     raise ValueError(f"unknown centrality {kind!r}; valid: {list(CENTRALITY)}")
+
+
+def rewire_edges(
+    src: np.ndarray, dst: np.ndarray, rng: np.random.Generator, swaps_per_edge: int = 10
+) -> tuple[np.ndarray, np.ndarray]:
+    """A random graph with the same degrees: undirected edges `src[k] - dst[k]` after
+    repeated double edge swaps, (a, b), (c, d) -> (a, d), (c, b), skipping any that would
+    make a self loop or a repeated pair (Maslov and Sneppen 2002). Slot k keeps its place,
+    so values stored per slot (weights, signs) move with it: same degrees, same values,
+    random pairs. The null model for "does the graph's structure carry signal?"."""
+    a, b = src.astype(np.int64).copy(), dst.astype(np.int64).copy()
+    m = len(a)
+    if m < 2:
+        return a, b
+    pairs = {(min(x, y), max(x, y)) for x, y in zip(a.tolist(), b.tolist(), strict=True)}
+    picks = rng.integers(m, size=(swaps_per_edge * m, 2))
+    flips = rng.random(swaps_per_edge * m) < 0.5
+    for (e, f), flip in zip(picks.tolist(), flips.tolist(), strict=True):
+        if e == f:
+            continue
+        x, y = int(a[e]), int(b[e])
+        u, v = (int(b[f]), int(a[f])) if flip else (int(a[f]), int(b[f]))
+        new1, new2 = (min(x, v), max(x, v)), (min(u, y), max(u, y))
+        if x == v or u == y or new1 in pairs or new2 in pairs:
+            continue
+        pairs -= {(min(x, y), max(x, y)), (min(u, v), max(u, v))}
+        pairs |= {new1, new2}
+        a[e], b[e], a[f], b[f] = x, v, u, y
+    return a, b
+
+
+def date_rng(t: datetime) -> np.random.Generator:
+    """A generator seeded by the date alone, so a random control is the same in every run
+    and never depends on data after `t`."""
+    return np.random.default_rng(int(t.timestamp()))
 
 
 def neighbor_momentum(pcorr: np.ndarray, closes: np.ndarray, bars: int) -> np.ndarray:

@@ -208,3 +208,18 @@ def test_check_config_accepts_matching_sequence_settings():
 def test_check_config_rejects_mismatched_sequence_settings(change, match):
     with pytest.raises(ValueError, match=match):
         LeadLagBuilder.check_config(_graph_cfg(**change))
+
+
+def test_random_candidates_keep_each_followers_count_and_edge_columns():
+    prices = _prices()
+    t = prices["timestamp"].unique().sort()[60]
+    real = _builder(prices).build(t)
+    rand = _builder(prices, random_candidates=True).build(t)
+    assert np.array_equal(real.edge_index[1], rand.edge_index[1])  # same followers, in order
+    assert (rand.edge_index[0] != rand.edge_index[1]).all()
+    for f in np.unique(rand.edge_index[1]):
+        leaders = rand.edge_index[0][rand.edge_index[1] == f]
+        assert len(set(leaders.tolist())) == len(leaders)
+    assert np.array_equal(real.edge_attr, rand.edge_attr)
+    truncated = _builder(prices.filter(pl.col("timestamp") <= t), random_candidates=True)
+    assert np.array_equal(rand.edge_index, truncated.build(t).edge_index)

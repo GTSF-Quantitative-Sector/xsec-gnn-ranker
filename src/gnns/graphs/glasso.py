@@ -17,6 +17,10 @@ sparse graphical lasso graphs change a lot from window to window.
 `centrality` adds node columns `cent_<kind>` (degree, strength, eigenvector) from the
 graph's edges (`stats.centrality`): a node's place in the network as a feature.
 
+`random_edges` is the control for all of the above: each date's edges are rewired at random,
+keeping every node's degree and the set of edge values (`stats.rewire_edges`). A model that
+does as well on it gains nothing from which names are linked.
+
 `market` picks a series to regress out first. `none` (the default) needs none: partial
 correlation conditions each pair on every other node, and together they span the market.
 `universe_mean` (leave-one-out mean of the other nodes) is a variant; on small universes
@@ -41,10 +45,12 @@ from gnns.graphs.stats import (
     CENTRALITY,
     PartialCorr,
     centrality,
+    date_rng,
     glasso_partial_corr,
     leave_one_out_mean,
     neighbor_momentum,
     residualize,
+    rewire_edges,
 )
 
 log = logging.getLogger(__name__)
@@ -103,6 +109,7 @@ class ResidualGlassoBuilder(GraphBuilder):
         persist_min: int = 1,
         persist_step: int = 5,
         centrality: Sequence[str] = (),
+        random_edges: bool = False,
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
         if any(not 1 <= k <= window_bars for k in neighbor_momentum):
@@ -124,6 +131,7 @@ class ResidualGlassoBuilder(GraphBuilder):
         self.signed_edges = signed_edges
         self.persist_windows, self.persist_min = persist_windows, persist_min
         self.persist_step = persist_step
+        self.random_edges = random_edges
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
@@ -145,6 +153,19 @@ class ResidualGlassoBuilder(GraphBuilder):
             for back in range(1, self.persist_windows):
                 seen += self._earlier_edges(inputs, nodes, back * self.persist_step)
             pcorr = np.where(seen >= self.persist_min, pcorr, 0.0)
+
+        # Each unordered pair with a nonzero partial correlation, once.
+        i, j = np.triu_indices(len(nodes), k=1)
+        keep = pcorr[i, j] != 0
+        i, j = i[keep], j[keep]
+        pc, cr = pcorr[i, j], est.corr[i, j]
+        if self.random_edges:
+            # The control: same degrees and values, random pairs; columns follow the graph.
+            i, j = rewire_edges(i, j, date_rng(t))
+            pcorr = np.zeros_like(pcorr)
+            pcorr[i, j] = pc
+            pcorr[j, i] = pc
+
         # Network momentum columns; a node with no neighbor gets the column's median.
         momentum = [neighbor_momentum(pcorr, closes, k) for k in self.neighbor_momentum]
         momentum = [np.where(np.isnan(m), _median_or_zero(m), m) for m in momentum]
@@ -156,18 +177,14 @@ class ResidualGlassoBuilder(GraphBuilder):
         )
         x = np.column_stack([feats.select(static).to_numpy(), *momentum, *centralities])
 
-        # Each unordered pair with a nonzero partial correlation, once.
-        i, j = np.triu_indices(len(nodes), k=1)
-        keep = pcorr[i, j] != 0
-        i, j = i[keep], j[keep]
-        pc = pcorr[i, j].astype(np.float32)
+        pc = pc.astype(np.float32)
         # signed_edges: positive and negative partial correlations as two relations.
         kind = (pc < 0).astype(np.int64) if self.signed_edges else np.zeros(len(pc), np.int64)
         edge_index, edge_weight, edge_type, edge_attr = add_reverse_edges(
             np.stack([i, j]).astype(np.int64),
             np.abs(pc),
             kind,
-            np.stack([pc, est.corr[i, j].astype(np.float32)], axis=1),
+            np.stack([pc, cr.astype(np.float32)], axis=1),
         )
         n = len(nodes)
         return GraphSnapshot(

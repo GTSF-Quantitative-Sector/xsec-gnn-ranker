@@ -12,6 +12,7 @@ from gnns.graphs.stats import (
     neighbor_momentum,
     pairwise_corr,
     residualize,
+    rewire_edges,
 )
 
 
@@ -206,3 +207,22 @@ def test_degree_counts_only_nodes_in_the_estimate():
     assert centrality(pcorr, "degree") == pytest.approx([1 / 3, 1 / 3, 0, 0])
     used = np.array([True, True, True, False])  # node 3 had too little data
     assert centrality(pcorr, "degree", used) == pytest.approx([1 / 2, 1 / 2, 0, 0])
+
+
+def test_rewired_edges_keep_degrees_and_slots_but_not_pairs():
+    rng = np.random.default_rng(0)
+    n = 40
+    i, j = np.triu_indices(n, k=1)
+    keep = rng.random(len(i)) < 0.15
+    src, dst = i[keep], j[keep]
+    a, b = rewire_edges(src, dst, np.random.default_rng(1))
+    assert np.array_equal(
+        np.bincount(np.r_[a, b], minlength=n), np.bincount(np.r_[src, dst], minlength=n)
+    )
+    assert (a != b).all()
+    pairs = {(min(x, y), max(x, y)) for x, y in zip(a.tolist(), b.tolist(), strict=True)}
+    assert len(pairs) == len(a)  # no repeated pair
+    before = {(int(x), int(y)) for x, y in zip(src, dst, strict=True)}
+    assert len(pairs & before) < 0.3 * len(a)  # mostly new pairs
+    again = rewire_edges(src, dst, np.random.default_rng(1))
+    assert np.array_equal(a, again[0]) and np.array_equal(b, again[1])
