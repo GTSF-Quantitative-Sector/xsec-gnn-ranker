@@ -84,8 +84,9 @@ def fit(name: str, data, n_train: int = 150, n_val: int = 30, **params):
     return model, ic_summary(daily_ic(predict(model, data[n_train + n_val :], "cpu")))
 
 
-def found(model, data) -> float:
-    """Share of (date, follower) whose heaviest pair is its own leader at lag LAG."""
+def found(model, data, exact_lag: bool = True) -> float:
+    """Share of (date, follower) whose heaviest pair is its own leader at lag LAG (any lag
+    with `exact_lag=False`)."""
     assert isinstance(model, LeadLagRanker)
     model.eval()
     hits = []
@@ -94,8 +95,8 @@ def found(model, data) -> float:
         for f in range(PAIRS, N):
             mine = sel.follower == f
             best = sel.weight[mine].argmax()
-            pair = (sel.leader[mine][best].item(), sel.lag[mine][best].item())
-            hits.append(pair == (f - PAIRS, LAG))
+            leader, lag = sel.leader[mine][best].item(), sel.lag[mine][best].item()
+            hits.append(leader == f - PAIRS and (lag == LAG or not exact_lag))
     return float(np.mean(hits))
 
 
@@ -120,7 +121,9 @@ def test_leadlag_learns_to_trust_an_informative_edge_weight():
         d.edge_weight = ((dst >= PAIRS) & (src == dst - PAIRS)).float()
     model, r = fit("leadlag", data, lags=3, top_k=2)
     assert r["mean_ic"] > 0.35
-    assert found(model, data[180:]) > 0.95
+    # The leader, not the lag: with top_k 2 some seeds split lag 2 into lags 1 and 3
+    # (same IC), so the exact lag is not identified here.
+    assert found(model, data[180:], exact_lag=False) > 0.95
 
 
 def test_leadlag_invents_nothing_without_a_lead():

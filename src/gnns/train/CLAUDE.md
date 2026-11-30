@@ -105,3 +105,8 @@ loop. This layer reads machine settings.
     0.12 on each of 9 pairs) and the hint never took hold.
   - Cosine similarity with a learned sharpness: IC 0.33 and the right pair 85% of the
     time (plain distance: 0.31 and 70%); with the hint, 0.42 and 100%.
+  - Across torch seeds 0 to 4: IC 0.30 to 0.34 and the right pair 76 to 85% of the time.
+    With the hint, IC 0.42 to 0.46 and the right leader always, but in 3 of 5 seeds at
+    lags 1 and 3 together instead of lag 2: with `top_k` > 1 a lag can be split between
+    its neighbors, so read `leaders()` lags as approximate (or use `top_k: 1`) when
+    analysing which lags a trained model uses.
