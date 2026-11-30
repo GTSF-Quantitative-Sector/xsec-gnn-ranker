@@ -53,6 +53,11 @@ correlation builder that exercises the pipeline end to end.
 - Input to graphical lasso is a correlation matrix, so `alpha` does not depend on volatility.
 - `edge_weight = |pcorr|`; `edge_attr` holds signed `pcorr` and `corr` for analysis. Only
   edge weight reaches the model unless `model_edge_attrs` lists them.
+- `neighbor_momentum` (`stats.neighbor_momentum`): node columns `nbr_mom_<k>`, the
+  neighbors' k-bar return weighted by signed pcorr over the sum of |pcorr| ("network
+  momentum", Pu et al. 2023). They give the graph's signal to a model without edges: the
+  `mlp` with them minus the `mlp` without them measures the graph's signal, and the GNN's
+  lift over the `mlp` with them measures what message passing adds beyond it.
 - **`market: none` is the default.** Partial correlation conditions each pair on every
   other node, and together they span the market, so no market series is needed. Planted
   pair, 60 bars, alpha 0.05; how often the pair beats the strongest false edge (none /

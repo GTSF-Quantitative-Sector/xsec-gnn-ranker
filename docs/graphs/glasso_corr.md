@@ -45,6 +45,7 @@ baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCO
 | `window_bars` | returns per estimate. Must be `<= features.min_history_bars`, which `build_snapshots` checks (`gnns sweep` raises `min_history_bars` to cover it). | tunable |
 | `alpha` | graphical lasso penalty on the correlation matrix. Larger is usually sparser, but on highly correlated data the edge count is not monotone in it. | tunable |
 | `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. | tunable |
+| `neighbor_momentum` | bar counts k (default none); each adds a node column `nbr_mom_<k>`, the node's neighbors' return over the last k bars weighted by pcorr / sum of \|pcorr\| (a negatively linked neighbor's rise counts as a fall; a node without neighbors gets the column's median). Each k must be `<= window_bars`. The columns reach the models only when listed in `extra_model_features`, so the plain `mlp` baseline can use the graph through them. | fixed: changes the column set that `extra_model_features` lists |
 | `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. | fixed (a data-quality floor) |
 
 The estimate always uses the requested `alpha`. With fewer nodes than returns, sklearn's
@@ -91,3 +92,19 @@ No signal and no graph lift beyond seed noise: every run's test IC has |t| < 1.4
 MLP alone is no better. `universe_mean` has the highest validation IC, but by less than the
 spread across seeds, and it lost on planted data, so the default stays `none` until the
 stock universe can decide. As expected on 11 names; the builder works end to end.
+
+Network momentum, sector ETFs, 2026-11-29: the default config with and without
+`neighbor_momentum: [5, 20, 60]` (columns listed in `extra_model_features`), same folds,
+seeds 0 to 2, code at the commit that added it. Change = with minus without, paired by seed.
+
+| Model | Test IC without | Test IC with | Change (sd over seeds) |
+| :-- | --: | --: | --: |
+| `mlp` | -0.007 | -0.006 | +0.001 (sd 0.007) |
+| `gatv2` | -0.011 | -0.000 | +0.011 (sd 0.013) |
+
+No test-period signal from the neighbors' momentum on 11 ETFs: the MLP doesn't move, and
+GATv2's change is within seed noise (positive in 2 of 3 seeds). The models do lean on the
+columns on validation dates (scrambling `nbr_mom_20` costs 0.04 of the MLP's and 0.07 of
+GATv2's validation IC), which did not carry over to the test years. GATv2's default test IC
+here (-0.011) differs from the table above (-0.004, on older `main`) by less than its seed
+spread. The S&P 500, with about 25 neighbors per name, is the real test.
