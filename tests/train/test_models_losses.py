@@ -13,6 +13,7 @@ def _sample(n: int = 4) -> Data:
     return Data(
         x=torch.randn(n, 3),
         edge_index=ei,
+        edge_type=torch.arange(ei.shape[1]) % 2,  # two relations, for rgatv2
         edge_weight=torch.rand(ei.shape[1]),
         edge_attr=torch.zeros(ei.shape[1], 0),
         y=torch.randn(n),
@@ -71,6 +72,19 @@ def test_models_score_every_node_and_learn(name):
     assert scores.shape == (8,)
     listmle(scores, batch["y"], batch["label_mask"], batch["batch"]).backward()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters())
+
+
+def test_rgatv2_keeps_relations_apart():
+    torch.manual_seed(0)
+    d = _sample()
+    model = build_model({"name": "rgatv2", "hidden": 8}, d).eval()
+    flipped = d.clone()
+    flipped.edge_type = 1 - d["edge_type"]
+    assert not torch.allclose(model(d), model(flipped))  # each relation has its own weights
+    unknown = d.clone()
+    unknown.edge_type = torch.full_like(d["edge_type"], 2)
+    with pytest.raises(ValueError, match="relations"):
+        model(unknown)
 
 
 def test_mlp_ignores_edges():

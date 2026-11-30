@@ -7,6 +7,9 @@ signed value in `edge_attr`.
 the last k bars, weighted by partial correlation (`stats.neighbor_momentum`), so a plain
 MLP can use the graph's signal and the GNN's gain over it can be measured.
 
+`signed_edges` makes positive and negative partial correlations two edge types, for a
+relation-aware model (`rgatv2`), as THGNN does with positive and negative correlation.
+
 `market` picks a series to regress out first. `none` (the default) needs none: partial
 correlation conditions each pair on every other node, and together they span the market.
 `universe_mean` (leave-one-out mean of the other nodes) is a variant; on small universes
@@ -86,6 +89,7 @@ class ResidualGlassoBuilder(GraphBuilder):
         market: str = "none",
         min_coverage: float = 0.9,
         neighbor_momentum: Sequence[int] = (),
+        signed_edges: bool = False,
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
         if any(not 1 <= k <= window_bars for k in neighbor_momentum):
@@ -97,6 +101,7 @@ class ResidualGlassoBuilder(GraphBuilder):
         self.market = market
         self.min_coverage = min_coverage
         self.neighbor_momentum = list(neighbor_momentum)
+        self.signed_edges = signed_edges
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
@@ -122,10 +127,12 @@ class ResidualGlassoBuilder(GraphBuilder):
         keep = est.pcorr[i, j] != 0
         i, j = i[keep], j[keep]
         pc = est.pcorr[i, j].astype(np.float32)
+        # signed_edges: positive and negative partial correlations as two relations.
+        kind = (pc < 0).astype(np.int64) if self.signed_edges else np.zeros(len(pc), np.int64)
         edge_index, edge_weight, edge_type, edge_attr = add_reverse_edges(
             np.stack([i, j]).astype(np.int64),
             np.abs(pc),
-            np.zeros(len(pc), dtype=np.int64),
+            kind,
             np.stack([pc, est.corr[i, j].astype(np.float32)], axis=1),
         )
         n = len(nodes)
@@ -141,7 +148,7 @@ class ResidualGlassoBuilder(GraphBuilder):
             edge_index=edge_index,
             edge_weight=edge_weight,
             edge_type=edge_type,
-            edge_type_names=("partial_corr",),
+            edge_type_names=("positive", "negative") if self.signed_edges else ("partial_corr",),
             edge_attr=edge_attr,
             edge_attr_names=np.array(["pcorr", "corr"]),
         )

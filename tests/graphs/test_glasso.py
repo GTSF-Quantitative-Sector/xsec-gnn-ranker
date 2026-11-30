@@ -117,6 +117,23 @@ def test_neighbor_momentum_columns_follow_the_static_features():
     assert np.array_equal(_builder(prices).build(t).x, s.x[:, :1])  # default: no columns
 
 
+def test_signed_edges_split_the_edges_by_sign():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    kinds = set()
+    # Here market none gives only positive partial correlations, universe_mean only negative.
+    for market in ("none", "universe_mean"):
+        plain = _builder(prices, market=market).build(t)
+        signed = _builder(prices, market=market, signed_edges=True).build(t)
+        assert plain.edge_type_names == ("partial_corr",) and not plain.edge_type.any()
+        assert signed.edge_type_names == ("positive", "negative")
+        assert np.array_equal(signed.edge_type, (signed.edge_attr[:, 0] < 0).astype(np.int64))
+        for name in ("edge_index", "edge_weight", "edge_attr", "x"):
+            assert np.array_equal(getattr(plain, name), getattr(signed, name))
+        kinds |= set(signed.edge_type.tolist())
+    assert kinds == {0, 1}
+
+
 def test_neighbor_momentum_sees_no_future():
     prices = _prices()
     t = prices["timestamp"].unique().sort()[50]

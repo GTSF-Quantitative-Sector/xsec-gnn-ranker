@@ -54,6 +54,74 @@ class GATv2Ranker(Ranker):
         return layer(h, data.edge_index, torch.cat([weight.unsqueeze(-1), attr], dim=-1))
 
 
+class RelationConv(nn.Module):
+    """One layer of `rgatv2`: a GATv2 attention per relation over its own edges, summed, plus
+    a linear transform of the node itself (R-GCN-style aggregation, Schlichtkrull et al.
+    2018). Self loops come only from that transform, not once per relation."""
+
+    def __init__(
+        self, in_dim: int, hidden: int, heads: int, relations: int, edge_dim: int, dropout: float
+    ) -> None:
+        super().__init__()
+        self.convs = nn.ModuleList(
+            GATv2Conv(
+                in_dim,
+                hidden,
+                heads=heads,
+                edge_dim=edge_dim,
+                dropout=dropout,
+                add_self_loops=False,
+            )
+            for _ in range(relations)
+        )
+        self.root = nn.Linear(in_dim, hidden * heads)
+
+    def forward(self, h: Tensor, edge_index: Tensor, edge_type: Tensor, edges: Tensor) -> Tensor:
+        out = self.root(h)
+        for r, conv in enumerate(self.convs):
+            mine = edge_type == r
+            out = out + conv(h, edge_index[:, mine], edges[mine])
+        return out
+
+
+class RelationalGATv2Ranker(Ranker):
+    """GATv2 with separate attention and weights per edge type (`edge_type`, e.g. positive
+    and negative partial correlation, as THGNN, Xiang et al. 2022, splits correlation by
+    sign). Edge weight (plus any model edge columns) enters as edge features."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        edge_dim: int,
+        relations: int = 2,
+        hidden: int = 32,
+        layers: int = 2,
+        heads: int = 2,
+        dropout: float = 0.1,
+    ) -> None:
+        if relations < 1:
+            raise ValueError("need relations >= 1")
+        dims = [in_dim] + [hidden * heads] * layers
+        convs = [
+            RelationConv(dims[i], hidden, heads, relations, edge_dim, dropout)
+            for i in range(layers)
+        ]
+        super().__init__(convs, hidden * heads, dropout)
+        self.relations = relations
+
+    def layer_forward(self, layer: nn.Module, h: Tensor, data: Data) -> Tensor:
+        edge_type: Tensor = data.edge_type  # type: ignore[assignment]
+        if edge_type.numel() and int(edge_type.max()) >= self.relations:
+            raise ValueError(
+                f"edge_type {int(edge_type.max())} needs relations > {self.relations} "
+                "(the graph's edge types, e.g. 2 with signed_edges)"
+            )
+        weight: Tensor = data.edge_weight  # type: ignore[assignment]
+        attr: Tensor = data.edge_attr  # type: ignore[assignment]
+        edges = torch.cat([weight.unsqueeze(-1), attr], dim=-1)
+        return layer(h, data.edge_index, edge_type, edges)
+
+
 class SAGERanker(Ranker):
     """GraphSAGE mean aggregation; ignores edge weights (graph baseline)."""
 
@@ -255,6 +323,7 @@ class LeadLagRanker(_SequenceRanker):
 
 MODELS: dict[str, Callable[..., Ranker]] = {
     "gatv2": GATv2Ranker,
+    "rgatv2": RelationalGATv2Ranker,
     "graphsage": SAGERanker,
     "mlp": MLPRanker,
     "lstm": LSTMRanker,
