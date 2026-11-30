@@ -66,7 +66,9 @@ correlation builder that exercises the pipeline end to end.
   `cent_eigenvector` from the kept edges. Beware slow-moving columns on a small universe:
   on ETFs eigenvector centrality is 62% fixed per ETF and acts as a cyclical-vs-defensive
   label, which lifted test IC by about 0.03; degree alone gave nothing. Test such columns
-  against a style control (beta, sector) before reading them as network signal.
+  against a sector control before reading them as network signal: on ETFs each ETF's
+  running mean of the column carried all of its IC, and market beta accounted for only a
+  third of it (`docs/graphs/glasso_corr.md`).
 - `signed_edges`: edge type 0 `positive`, 1 `negative` by the sign of pcorr, for `rgatv2`.
   The other way to show the model the sign is `model_edge_attrs: [pcorr]` with `gatv2`.
 - **`market: none` is the default.** Partial correlation conditions each pair on every

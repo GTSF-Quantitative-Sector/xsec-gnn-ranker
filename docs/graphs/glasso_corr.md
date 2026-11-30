@@ -158,5 +158,15 @@ label. Eigenvector centrality is 62% fixed per ETF (strength 50%, degree 26%): c
 sectors sit at the center (XLI 0.98, XLY, XLB, XLF, XLK above 0.8) and defensives and energy
 at the edge (XLU 0.49, XLE, XLRE, XLP, XLV), and cyclicals mostly beat defensives over the
 test years. Degree, which mostly moves over time, gives nothing (`mlp` -0.001, `gatv2`
-+0.012 with t near 0). On the S&P 500, test centrality against a control for that style
-(market beta, or sector), or it will look like signal for the same reason.
++0.012 with t near 0). On the S&P 500, test centrality against a sector control, or it will
+look like signal for the same reason.
+
+A follow-up on the same 504 test dates (column rank ICs, no training) shows how much of it
+is a fixed ordering of the ETFs. Each ETF's running mean of eigenvector centrality (every
+snapshot up to `t`, so known at `t`) has the column's full rank IC, +0.038 (t 2.1), and the
+day's deviation from that mean has +0.014 (t 0.8). Even degree's running mean shows +0.038
+(t 2.2), while degree itself gives +0.002. Market beta is only part of that ordering:
+eigenvector centrality correlates +0.51 across ETFs with 60-bar beta to SPY, and removing
+beta leaves +0.025 (t 1.8), two thirds of its IC. XLE has a beta of 1.05 but sits at the
+edge of the graph, next to XLU (beta 0.50). So beta alone is not enough of a control; the
+S&P 500 test needs a sector control (a sector-neutral IC) as well.
