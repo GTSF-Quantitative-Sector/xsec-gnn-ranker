@@ -77,6 +77,42 @@ def neighbor_momentum(pcorr: np.ndarray, closes: np.ndarray, bars: int) -> np.nd
     return np.where(total > 0, (w @ np.nan_to_num(mom)) / np.where(total > 0, total, 1.0), np.nan)
 
 
+def lead_lag_signal(
+    rets: np.ndarray, src: np.ndarray, dst: np.ndarray, lags: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """(signal, lag) per follower from lagged cross-correlations: the statistical baseline
+    for the learned lead-lag model (Bennett, Cucuringu and Reinert 2022 build their lead-lag
+    network the same way).
+
+    `rets` [bars, nodes] (NaN gaps); edges `src` (leader) -> `dst` (follower). For each edge
+    and d = 1 .. `lags`: c(d) = correlation of the follower's return with the leader's return
+    d bars earlier (standardized over the window, gaps 0). The edge's lag is the d with the
+    largest |c|, and its value is the leader's move since then (its last d returns, summed),
+    the move the follower has not made yet. signal = sum c * move / sum |c| over the
+    follower's edges; lag = the |c|-weighted mean lag. NaN for a node without edges.
+    """
+    n_bars, n = rets.shape
+    finite = np.isfinite(rets)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN columns
+        mean, sd = np.nanmean(rets, axis=0), np.nanstd(rets, axis=0)
+    z = np.where(finite & (sd > 0), (rets - mean) / np.where(sd > 0, sd, 1.0), 0.0)
+    c = np.stack(
+        [(z[d:, dst] * z[:-d, src]).sum(axis=0) / (n_bars - d) for d in range(1, lags + 1)]
+    )
+    best = np.abs(c).argmax(axis=0)  # lag - 1, per edge
+    c_best = c[best, np.arange(len(src))]
+    since = np.cumsum(np.where(finite, rets, 0.0)[::-1], axis=0)  # since[k - 1]: last k returns
+    move = since[best, src]
+    weight = np.bincount(dst, weights=np.abs(c_best), minlength=n)
+    has = weight > 0
+    signal = np.bincount(dst, weights=c_best * move, minlength=n) / np.where(has, weight, 1.0)
+    lag = np.bincount(dst, weights=np.abs(c_best) * (best + 1), minlength=n) / np.where(
+        has, weight, 1.0
+    )
+    return np.where(has, signal, np.nan), np.where(has, lag, np.nan)
+
+
 class PartialCorr(NamedTuple):
     pcorr: np.ndarray  # [N, N] partial correlations, zero diagonal; 0 = no edge
     corr: np.ndarray  # [N, N] the correlation matrix graphical lasso started from

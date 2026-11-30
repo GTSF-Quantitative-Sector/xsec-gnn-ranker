@@ -20,11 +20,15 @@ import polars as pl
 from gnns.data.snapshot import GraphSnapshot
 from gnns.graphs.base import GraphBuilder
 from gnns.graphs.glasso import check_params, price_panel, window_partial_corr
+from gnns.graphs.stats import lead_lag_signal
 
 # ret: close to close. open, high, low: relative to the bar's close. volume: log volume
 # minus its mean over the node's window, so ranking it across nodes does not rank size.
 CHANNELS = ("ret", "open", "high", "low", "volume")
 SEQ_BARS = 10
+# With params.lead_lag_signal: the statistical lead-lag baseline (stats.lead_lag_signal),
+# placed before the sequence columns: the follower's signal and its typical best lag.
+SIGNAL_COLUMNS = ("ll_signal", "ll_lag")
 
 
 def sequence_columns(channels: Sequence[str], seq_bars: int) -> list[str]:
@@ -43,14 +47,19 @@ class LeadLagBuilder(GraphBuilder):
         n_channels = len(params.get("channels", CHANNELS))
         expected = sequence_columns(params.get("channels", CHANNELS), seq_bars)
         listed = graph.get("extra_model_features", [])
+        head, tail = listed[: len(listed) - len(expected)], listed[len(listed) - len(expected) :]
         roles = [
             r for r in ("model", "baseline") if {"seq_bars", "channels"} & graph.get(r, {}).keys()
         ]
-        if (listed or roles) and listed != expected:
+        if (listed or roles) and (
+            tail != expected or not set(head) <= set(SIGNAL_COLUMNS) or len(set(head)) < len(head)
+        ):
             raise ValueError(
-                "lead_lag: extra_model_features must be the sequence columns, in this order: "
-                f"[{', '.join(expected)}]"
+                "lead_lag: extra_model_features must end with the sequence columns, in this "
+                f"order: [{', '.join(expected)}]; before them only {list(SIGNAL_COLUMNS)}"
             )
+        if head and not params.get("lead_lag_signal"):
+            raise ValueError(f"lead_lag: {head} need params.lead_lag_signal (lags to scan)")
         for role in roles:
             spec = graph[role]
             if spec.get("seq_bars") != seq_bars or spec.get("channels") != n_channels:
@@ -71,10 +80,13 @@ class LeadLagBuilder(GraphBuilder):
         min_coverage: float = 0.9,
         seq_bars: int = SEQ_BARS,
         channels: Sequence[str] = CHANNELS,
+        lead_lag_signal: int = 0,
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
         if top_n < 1 or seq_bars < 1:
             raise ValueError("need top_n >= 1 and seq_bars >= 1")
+        if not 0 <= lead_lag_signal < window_bars:
+            raise ValueError("lead_lag_signal (lags to scan) must be 0 (off) to window_bars - 1")
         if unknown := sorted(set(channels) - set(CHANNELS)):
             raise ValueError(f"unknown channels {unknown}; valid: {list(CHANNELS)}")
         if not channels or len(set(channels)) != len(channels):
@@ -82,6 +94,7 @@ class LeadLagBuilder(GraphBuilder):
         self.window_bars, self.alpha, self.market = window_bars, alpha, market
         self.min_coverage, self.top_n = min_coverage, top_n
         self.seq_bars, self.channels = seq_bars, list(channels)
+        self.lead_lag_signal = lead_lag_signal
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
@@ -103,9 +116,20 @@ class LeadLagBuilder(GraphBuilder):
             min_coverage=self.min_coverage,
         )
         src, dst = self._candidates(est.pcorr)
-        names = static + sequence_columns(self.channels, self.seq_bars)
+        signal: list[np.ndarray] = []
+        if self.lead_lag_signal:
+            window = closes[-(self.window_bars + 1) :]
+            rets = window[1:] / window[:-1] - 1
+            columns = lead_lag_signal(rets, src, dst, self.lead_lag_signal)
+            signal = [np.where(np.isnan(v), _median(v), v)[:, None] for v in columns]
+        names = (
+            static
+            + (list(SIGNAL_COLUMNS) if signal else [])
+            + sequence_columns(self.channels, self.seq_bars)
+        )
         x = np.concatenate(
-            [feats.select(static).to_numpy(), self._sequences(prices, nodes, closes)], axis=1
+            [feats.select(static).to_numpy(), *signal, self._sequences(prices, nodes, closes)],
+            axis=1,
         )
         pc = est.pcorr[src, dst]
         n = len(nodes)
@@ -161,6 +185,12 @@ class LeadLagBuilder(GraphBuilder):
             warnings.simplefilter("ignore", RuntimeWarning)  # a column no node has
             median = np.nanmedian(seq, axis=0)
         return np.where(np.isnan(seq), np.nan_to_num(median), seq)
+
+
+def _median(v: np.ndarray) -> float:
+    """Median of the finite values, 0 if none (the fill for nodes without candidates)."""
+    finite = v[np.isfinite(v)]
+    return float(np.median(finite)) if len(finite) else 0.0
 
 
 def _last(a: np.ndarray, rows: int) -> np.ndarray:

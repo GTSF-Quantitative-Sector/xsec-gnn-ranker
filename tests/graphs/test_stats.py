@@ -6,6 +6,7 @@ from gnns.graphs import stats
 from gnns.graphs.stats import (
     glasso_admm,
     glasso_partial_corr,
+    lead_lag_signal,
     leave_one_out_mean,
     neighbor_momentum,
     pairwise_corr,
@@ -90,6 +91,19 @@ def test_neighbor_momentum_drops_neighbors_without_the_return():
     assert m[0] == pytest.approx(0.10)  # node 1 only
     assert m[2] == pytest.approx(0.10)  # its own return is missing, its neighbor's is not
     assert np.isnan(neighbor_momentum(pcorr, closes, 2)).all()  # not enough history
+
+
+def test_lead_lag_signal_finds_the_lag_and_passes_on_the_move_since():
+    rng = np.random.default_rng(0)
+    lead = rng.normal(0, 0.01, 62)
+    rets = np.stack(
+        [lead[2:], lead[:-2], -lead[1:-1], rng.normal(0, 0.01, 60)], axis=1
+    )  # node 1 repeats node 0 two bars later; node 2 is minus node 0, one bar later
+    src, dst = np.array([0, 0, 3]), np.array([1, 2, 0])
+    signal, lag = lead_lag_signal(rets, src, dst, lags=4)
+    assert lag[1] == 2 and signal[1] == pytest.approx(rets[-2:, 0].sum())
+    assert lag[2] == 1 and signal[2] == pytest.approx(-rets[-1, 0])  # a negative lead
+    assert np.isnan(signal[3]) and np.isnan(lag[3])  # no candidate leader
 
 
 def _chain(n: int, bars: int, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:

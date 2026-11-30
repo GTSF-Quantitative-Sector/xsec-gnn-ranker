@@ -9,7 +9,7 @@ from gnns.data import features
 from gnns.data.snapshot import GraphSnapshot
 from gnns.graphs.glasso import ResidualGlassoBuilder
 from gnns.graphs.leadlag import CHANNELS, LeadLagBuilder, sequence_columns
-from gnns.graphs.stats import glasso_partial_corr
+from gnns.graphs.stats import glasso_partial_corr, lead_lag_signal
 
 FEATURES_CFG = {"min_history_bars": 30, "list": [{"name": "momentum", "bars": 5}]}
 TICKERS = ("AAA", "BBB", "CCC", "DDD", "EEE")
@@ -123,6 +123,25 @@ def test_no_lookahead_truncating_the_future_changes_nothing():
         assert np.array_equal(getattr(full, name), getattr(truncated, name))
 
 
+def test_lead_lag_signal_columns_come_before_the_sequence():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    s = _builder(prices, lead_lag_signal=3).build(t)
+    names = s.feature_names.tolist()
+    assert names == ["momentum_5", "ll_signal", "ll_lag", *sequence_columns(CHANNELS, 4)]
+    closes = _panel(prices, "close")[-31:]
+    src, dst = s.edge_index
+    signal, lag = lead_lag_signal(closes[1:] / closes[:-1] - 1, src, dst, 3)
+    linked = np.isfinite(signal)
+    assert linked.any()
+    assert s.x[linked, 1] == pytest.approx(signal[linked], rel=1e-5, abs=1e-7)
+    assert s.x[linked, 2] == pytest.approx(lag[linked], rel=1e-5)
+    plain = _builder(prices).build(t)
+    assert np.array_equal(np.delete(s.x, [1, 2], axis=1), plain.x)  # nothing else changes
+    truncated = _builder(prices.filter(pl.col("timestamp") <= t), lead_lag_signal=3).build(t)
+    assert np.array_equal(truncated.x, s.x)
+
+
 @pytest.mark.parametrize(
     "params",
     [
@@ -133,6 +152,7 @@ def test_no_lookahead_truncating_the_future_changes_nothing():
         {"channels": ["ret", "ret"]},
         {"market": "SPY"},
         {"alpha": 0},
+        {"lead_lag_signal": 30},
     ],
 )
 def test_bad_params_raise(params):
@@ -156,6 +176,10 @@ def test_check_config_accepts_matching_sequence_settings():
     # Models without a sequence may leave the sequence columns out.
     no_seq = {"model": {"name": "gatv2"}, "baseline": {"name": "mlp"}}
     LeadLagBuilder.check_config(_graph_cfg(extra_model_features=[], **no_seq))
+    # The signal columns may come before the sequence ones.
+    cfg = _graph_cfg(extra_model_features=["ll_signal", *sequence_columns(["ret", "volume"], 3)])
+    cfg["graph"]["params"]["lead_lag_signal"] = 3
+    LeadLagBuilder.check_config(cfg)
 
 
 @pytest.mark.parametrize(
@@ -165,7 +189,15 @@ def test_check_config_accepts_matching_sequence_settings():
             {"extra_model_features": ["ret_0", "ret_1", "ret_2"]},
             r"in this order: \[ret_0, ret_1, ret_2, volume_0, volume_1, volume_2\]",
         ),
-        ({"extra_model_features": []}, "must be the sequence columns"),
+        ({"extra_model_features": []}, "must end with the sequence columns"),
+        (
+            {"extra_model_features": ["corr_x", *sequence_columns(["ret", "volume"], 3)]},
+            r"before them only \['ll_signal', 'll_lag'\]",
+        ),
+        (
+            {"extra_model_features": ["ll_signal", *sequence_columns(["ret", "volume"], 3)]},
+            "need params.lead_lag_signal",
+        ),
         (
             {"model": {"name": "leadlag", "seq_bars": 5, "channels": 2}},
             "model needs seq_bars: 3 and channels: 2",
