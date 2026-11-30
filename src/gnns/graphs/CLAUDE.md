@@ -88,8 +88,15 @@ correlation builder that exercises the pipeline end to end.
   and creates false ones (mostly negative: on the 11 ETFs, 77% of edges are negative with
   `universe_mean`, 5% with `none`). It stays as a variant. A true market series (SPY through
   `load_sources`) was ahead of `none` only on small, weak-signal draws. The test has one
-  market factor, equal betas and independent noise; recheck on the stock universe, where
-  betas differ and sectors add factors. A run of this test before the solver fix below
+  market factor, equal betas and independent noise. A stock-like recheck (200 names, betas
+  N(1, 0.3), 11 sector factors with their own loadings, daily vols market 1%, sector 0.6%,
+  idiosyncratic 1.5%, a planted pair with correlation about 0.28, alpha 0.2, 6 draws;
+  median rank of the pair among 19,900, none / leave-one-out / true market): same sector,
+  60 returns: 127, 264, 191; 120 returns: 1, 2, 1 (the top pair in 4, 3, 3 of 6 draws).
+  Different sectors, 60 returns: 1103, 1248, 1269; 120 returns: 90, 76, 62. So `none`
+  holds up with unequal betas and sector factors. At 60 returns no method finds such a
+  pair reliably among 200 names; at 120 they mostly do. Real stocks have more structure;
+  the stock sweep still decides. A run of this test before the solver fix below
   showed `none` failing at 50 names: that was the old alpha fallback emptying the graph.
 - **Solver (`stats.glasso_precision`).** With fewer nodes than returns (the ETFs), sklearn's
   coordinate descent goes first: its defaults (100 iterations, `enet_tol` 1e-4) failed on a

@@ -69,7 +69,8 @@ sweep combinations with the same estimate settings and `lead_lag` reuse them.
 - The project plan residualizes on the market first. The default skips it, because on
   planted data partial correlation alone did as well at 50 names and better than a
   leave-one-out mean on small universes (`src/gnns/graphs/CLAUDE.md`). That test has one
-  market factor with equal betas; recheck on stocks. A true market series (SPY through
+  market factor with equal betas; a stock-like synthetic recheck with unequal betas and 11
+  sector factors agreed (`src/gnns/graphs/CLAUDE.md`), and the stock sweep decides. A true market series (SPY through
   `load_sources`) is not implemented.
 - 818 snapshots on 11 nodes take about 12 seconds. At S&P 500 size one solve took 9 to 75
   seconds on synthetic returns (shared machine, idle priority), so the first build of each
