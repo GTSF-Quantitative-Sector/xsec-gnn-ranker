@@ -111,3 +111,20 @@ No lead-lag signal on the ETFs. No run's test IC reaches |t| 1.7, and the lift i
 in all 6 runs: on 11 names with 5 candidates each, the leader message adds noise. `lstm`
 alone is within noise of zero and of `glasso_corr`'s MLP (-0.007). As for Phase 1, the
 stock universe is the real test.
+
+Statistical baseline, sector ETFs, 2026-11-30: the default config with and without
+`lead_lag_signal: 5` (`ll_signal` listed first in `extra_model_features`), same folds,
+seeds 0 to 2. The default `lstm` reproduces the run above exactly (+0.0153).
+
+| Setting | Test IC, `leadlag` | Test IC, `lstm` |
+| :-- | --: | --: |
+| without the signal | -0.006 | +0.015 |
+| with `ll_signal` | +0.007 | +0.007 |
+| `ll_signal` alone as the score (no training) | | +0.002 (t 0.1) |
+
+No lead-lag signal on the ETFs, learned or statistical. With the signal, `lstm` changes
+by -0.009 (sd 0.013) and barely uses it (permutation importance 0.002); the learned
+`leadlag` without it trails `lstm` with it by 0.013 (sd 0.020). The chosen lags average
+2.95 and spread over 1 to 5 (6% near 1, 47% above 3), which is what picking the largest of
+five noisy correlations gives when there is no lead. Rerun both on the S&P 500, where the
+literature finds large, liquid names leading.
