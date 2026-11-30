@@ -68,7 +68,7 @@ def test_lead_lag_builder_runs_from_config(tmp_path):
         "params": params | {"channels": ["ret", "volume"]},
         "extra_model_features": seq,
     }
-    snaps, _ = build_snapshots(cfg)
+    snaps = build_snapshots(cfg).snapshots
     assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
     for s in snaps:
         assert s.feature_names.tolist() == ["momentum_5", *seq]

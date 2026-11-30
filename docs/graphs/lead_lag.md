@@ -52,18 +52,24 @@ its complexity it also has to beat `glasso_corr`'s held-out rank IC.
 
 ## Params
 
-| Param | Meaning |
-| :-- | :-- |
-| `window_bars`, `alpha`, `market`, `min_coverage` | the graphical lasso estimate, as in [`glasso_corr`](glasso_corr.md). `window_bars` must be `<= features.min_history_bars`. |
-| `top_n` | candidate leaders per node: its strongest partial correlations. |
-| `seq_bars` | bars per node the model reads. Must be `<= features.min_history_bars` and more than the model's `lags`. |
-| `channels` | which of `ret`, `open`, `high`, `low`, `volume` to pass, in that order or any other. |
+The graph file is laid out in sections: §1 construction (fixed), §2 shared data side
+(`params`, `features`, `extra_model_features`), §3 GNN (`model`, `model_edge_attrs`), §4
+baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCOL.md`,
+"Settings: tuned vs fixed". The Sweep column says whether a param is a tuning choice.
+
+| Param | Meaning | Sweep |
+| :-- | :-- | :-- |
+| `window_bars`, `alpha`, `market` | the graphical lasso estimate, as in [`glasso_corr`](glasso_corr.md). `window_bars` must be `<= features.min_history_bars`. | tunable |
+| `min_coverage` | as in `glasso_corr`. | fixed (a data-quality floor) |
+| `top_n` | candidate leaders per node: its strongest partial correlations. | tunable |
+| `seq_bars` | bars per node the model reads. Must be `<= features.min_history_bars` and more than the model's `lags`. | fixed: repeated in the model specs and `extra_model_features`, so a grid can't change them together |
+| `channels` | which of `ret`, `open`, `high`, `low`, `volume` to pass, in that order or any other. | fixed, as `seq_bars` |
 
 Model arguments (`model:` in the graph file): `lags` (longest lead in bars, `< seq_bars`),
-`top_k` (pairs kept per follower), `hidden`, `dropout`, and `seq_bars` and `channels` (the
-channel count), which must match `params`. `extra_model_features` must list the sequence
-columns in order. `gnns build-graphs` checks all three before loading any data and prints
-the expected list if they differ.
+`top_k` (pairs kept per follower), `hidden`, `dropout`, all tunable, and `seq_bars` and
+`channels` (the channel count), which must match `params`. `extra_model_features` must
+list the sequence columns in order. `gnns build-graphs` and `gnns sweep` check all three
+before loading any data and print the expected list if they differ.
 
 ## Limitations
 
