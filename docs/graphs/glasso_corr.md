@@ -48,6 +48,7 @@ baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCO
 | `neighbor_momentum` | bar counts k (default none); each adds a node column `nbr_mom_<k>`, the node's neighbors' return over the last k bars weighted by pcorr / sum of \|pcorr\| (a negatively linked neighbor's rise counts as a fall; a node without neighbors gets the column's median). Each k must be `<= window_bars`. The columns reach the models only when listed in `extra_model_features`, so the plain `mlp` baseline can use the graph through them. | fixed: changes the column set that `extra_model_features` lists |
 | `signed_edges` | `false` (default): one edge type, `partial_corr`. `true`: two, `positive` and `negative` by the sign of the partial correlation, so the relation-aware `rgatv2` (`relations: 2`) learns separate attention and weights for each, as THGNN does with positive and negative correlation. Edges, weights and columns are otherwise the same. | tunable, together with `model.name: rgatv2` (a separate sweep, since the architecture is fixed per sweep) |
 | `persist_windows`, `persist_min`, `persist_step` | persistent edges (default 1, 1, 5: off). With `persist_windows` > 1, an edge is kept only if it is also nonzero in at least `persist_min` of the last `persist_windows` windows, which end `persist_step` bars apart (the current one included; its value is today's). The price window grows by `(persist_windows - 1) * persist_step` bars, so `features.min_history_bars` must cover that too (`gnns sweep` raises it). The earlier windows are earlier snapshots' windows when `persist_step` is a multiple of `horizon_bars`, so their solves come from the cache. | tunable |
+| `centrality` | kinds among `degree` (share of the other nodes it links to), `strength` (sum of its \|pcorr\|) and `eigenvector` (leading eigenvector of \|pcorr\|, scaled to a maximum of 1) (default none); each adds a node column `cent_<kind>` from the snapshot's edges (after persistence). They reach the models only when listed in `extra_model_features`. | fixed: changes the column set |
 | `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. | fixed (a data-quality floor) |
 
 The estimate always uses the requested `alpha`. With fewer nodes than returns, sklearn's
@@ -142,3 +143,20 @@ positive in all 3 seeds, and 0.009 validation IC. It still has no signal (t 0.1)
 ETFs persistence stops the graph from hurting rather than making it help. The seeds share
 the same data, so the consistency across them is not significance. Include it in the S&P
 500 grid.
+
+Centrality, sector ETFs, 2026-11-30: the default config with `centrality` columns listed in
+`extra_model_features`, against the default runs above (same folds, seeds 0 to 2).
+
+| Columns | Test IC, `mlp` | Test IC, `gatv2` |
+| :-- | --: | --: |
+| none (default) | -0.007 | -0.011 |
+| `degree`, `strength`, `eigenvector` | +0.022 (t 1.1 to 1.7) | +0.030 (t 1.1 to 2.7) |
+| `degree` only | -0.008 | +0.001 |
+
+The lift with all three is real in the data but is not network signal: it is a sector
+label. Eigenvector centrality is 62% fixed per ETF (strength 50%, degree 26%): cyclical
+sectors sit at the center (XLI 0.98, XLY, XLB, XLF, XLK above 0.8) and defensives and energy
+at the edge (XLU 0.49, XLE, XLRE, XLP, XLV), and cyclicals mostly beat defensives over the
+test years. Degree, which mostly moves over time, gives nothing (`mlp` -0.001, `gatv2`
++0.012 with t near 0). On the S&P 500, test centrality against a control for that style
+(market beta, or sector), or it will look like signal for the same reason.

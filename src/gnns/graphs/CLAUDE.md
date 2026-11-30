@@ -62,6 +62,11 @@ correlation builder that exercises the pipeline end to end.
   enough of the last windows (each ends by `t`, so no look-ahead); network momentum and
   edges use the filtered graph. On ETFs, windows 20 bars apart moved `gatv2` from -0.016
   to +0.003 test IC, positive in all 3 seeds (`docs/graphs/glasso_corr.md`).
+- `centrality` (`stats.centrality`): columns `cent_degree`, `cent_strength`,
+  `cent_eigenvector` from the kept edges. Beware slow-moving columns on a small universe:
+  on ETFs eigenvector centrality is 62% fixed per ETF and acts as a cyclical-vs-defensive
+  label, which lifted test IC by about 0.03; degree alone gave nothing. Test such columns
+  against a style control (beta, sector) before reading them as network signal.
 - `signed_edges`: edge type 0 `positive`, 1 `negative` by the sign of pcorr, for `rgatv2`.
   The other way to show the model the sign is `model_edge_attrs: [pcorr]` with `gatv2`.
 - **`market: none` is the default.** Partial correlation conditions each pair on every

@@ -18,6 +18,8 @@ params:
   persist_windows: 1        # > 1: keep an edge only if it is also in persist_min of the last
   persist_min: 1            # persist_windows windows, persist_step bars apart (raises the
   persist_step: 5           # price window by (persist_windows - 1) * persist_step bars)
+  centrality: []            # e.g. [degree, strength, eigenvector]: columns cent_<kind>; list
+                            # them in extra_model_features to feed the models
 features:                   # this construction's equity node features
   min_history_bars: 60      # bar-axis positions before t; >= every window here
                             # (derived: gnns sweep raises it to the grid's longest window)

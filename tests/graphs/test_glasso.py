@@ -183,6 +183,15 @@ def test_centrality_columns_describe_the_kept_edges():
     assert s.x[:, 2] == pytest.approx(centrality(pcorr, "eigenvector"), rel=1e-4, abs=1e-6)
 
 
+def test_centrality_sees_no_future():
+    prices = _prices()
+    t = prices["timestamp"].unique().sort()[50]
+    kinds = {"centrality": ["degree", "strength", "eigenvector"]}
+    full = _builder(prices, **kinds).build(t)
+    truncated = _builder(prices.filter(pl.col("timestamp") <= t), **kinds).build(t)
+    assert np.array_equal(full.x, truncated.x)
+
+
 def test_neighbor_momentum_sees_no_future():
     prices = _prices()
     t = prices["timestamp"].unique().sort()[50]
