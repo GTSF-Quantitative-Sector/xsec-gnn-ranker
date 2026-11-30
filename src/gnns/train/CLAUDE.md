@@ -53,6 +53,12 @@ loop. This layer reads machine settings.
   one `t`), as a PyG `Data` with `x`, `edge_index`, `edge_weight`, `edge_attr`, `y`,
   `label_mask`, plus `node_ids` and `timestamp`. `label_mask` = ranked (`target_mask`) and
   has a label. Batch with `torch_geometric.loader.DataLoader`; graphs stay disjoint.
+- Each sample also carries the snapshot's `edge_type` (one relation per edge), which only
+  relation-aware models read: `rgatv2` runs a GATv2 attention per relation over that
+  relation's edges and sums them with a linear transform of the node itself (R-GCN-style),
+  so self loops are counted once. It raises on an edge type >= its `relations`. Planted
+  test: labels from positive neighbors minus negative ones, all edges weighted 1;
+  `rgatv2` learns it and beats `gatv2`, which sees only the weights.
 - Model node columns = the construction's `features.list` columns plus builder-added
   columns listed in its graph file's `extra_model_features` (default `[]`); edge columns
   only those in `model_edge_attrs` (default `[]`).

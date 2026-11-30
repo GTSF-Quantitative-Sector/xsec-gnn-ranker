@@ -13,6 +13,8 @@ params:
   neighbor_momentum: []     # e.g. [5, 20, 60]: a column nbr_mom_<k> per entry, the
                             # neighbors' k-bar return weighted by pcorr (each k <= window_bars);
                             # list the columns in extra_model_features to feed the models
+  signed_edges: false       # true: positive and negative partial correlations become two
+                            # edge types, for model rgatv2 (relations: 2)
 features:                   # this construction's equity node features
   min_history_bars: 60      # bar-axis positions before t; >= every window here
                             # (derived: gnns sweep raises it to the grid's longest window)
@@ -23,7 +25,7 @@ features:                   # this construction's equity node features
 extra_model_features: []    # builder-added node columns to also feed the model
 
 # --- 3. GNN, tuned in stage 1 ---
-model:                      # gatv2 | graphsage | mlp; other keys are model arguments
+model:                      # gatv2 | rgatv2 | graphsage | mlp; other keys are model arguments
   name: gatv2
   hidden: 32
   layers: 2                 # sparse graph: a second hop reaches names the first does not

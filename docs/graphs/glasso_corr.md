@@ -46,6 +46,7 @@ baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCO
 | `alpha` | graphical lasso penalty on the correlation matrix. Larger is usually sparser, but on highly correlated data the edge count is not monotone in it. | tunable |
 | `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. | tunable |
 | `neighbor_momentum` | bar counts k (default none); each adds a node column `nbr_mom_<k>`, the node's neighbors' return over the last k bars weighted by pcorr / sum of \|pcorr\| (a negatively linked neighbor's rise counts as a fall; a node without neighbors gets the column's median). Each k must be `<= window_bars`. The columns reach the models only when listed in `extra_model_features`, so the plain `mlp` baseline can use the graph through them. | fixed: changes the column set that `extra_model_features` lists |
+| `signed_edges` | `false` (default): one edge type, `partial_corr`. `true`: two, `positive` and `negative` by the sign of the partial correlation, so the relation-aware `rgatv2` (`relations: 2`) learns separate attention and weights for each, as THGNN does with positive and negative correlation. Edges, weights and columns are otherwise the same. | tunable, together with `model.name: rgatv2` (a separate sweep, since the architecture is fixed per sweep) |
 | `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. | fixed (a data-quality floor) |
 
 The estimate always uses the requested `alpha`. With fewer nodes than returns, sklearn's
@@ -108,3 +109,17 @@ columns on validation dates (scrambling `nbr_mom_20` costs 0.04 of the MLP's and
 GATv2's validation IC), which did not carry over to the test years. GATv2's default test IC
 here (-0.011) differs from the table above (-0.004, on older `main`) by less than its seed
 spread. The S&P 500, with about 25 neighbors per name, is the real test.
+
+Signed edges, sector ETFs, 2026-11-29: same folds and seeds 0 to 2, against the default
+`gatv2` runs above. The `mlp` baseline is identical in all three (test IC -0.007).
+
+| Setting | Val IC | Test IC | Minus default `gatv2`, test IC |
+| :-- | --: | --: | --: |
+| `gatv2` (default) | 0.116 | -0.011 | |
+| `gatv2`, `model_edge_attrs: [pcorr]` (sees the sign) | 0.093 | -0.010 | +0.001 (sd 0.010) |
+| `rgatv2`, `signed_edges: true` | 0.096 | +0.012 | +0.023 (sd 0.022) |
+
+Nothing significant: `rgatv2`'s test IC has t 0.7, it is ahead in 2 of 3 seeds, and its
+validation IC is below the default's, so a sweep, which selects on validation, would not
+pick it. With `market: none` only about 5% of ETF edges are negative, so the split mostly
+adds the node's own transform. Worth a sweep on the S&P 500, where both signs are common.

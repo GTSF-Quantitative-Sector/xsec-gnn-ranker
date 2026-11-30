@@ -58,6 +58,8 @@ correlation builder that exercises the pipeline end to end.
   momentum", Pu et al. 2023). They give the graph's signal to a model without edges: the
   `mlp` with them minus the `mlp` without them measures the graph's signal, and the GNN's
   lift over the `mlp` with them measures what message passing adds beyond it.
+- `signed_edges`: edge type 0 `positive`, 1 `negative` by the sign of pcorr, for `rgatv2`.
+  The other way to show the model the sign is `model_edge_attrs: [pcorr]` with `gatv2`.
 - **`market: none` is the default.** Partial correlation conditions each pair on every
   other node, and together they span the market, so no market series is needed. Planted
   pair, 60 bars, alpha 0.05; how often the pair beats the strongest false edge (none /

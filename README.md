@@ -218,7 +218,8 @@ If every date is dropped it stops with an error.
 
 Needs the construction's universe and the `benchmarks` universe built (`gnns build-data`).
 
-1. In the construction's graph file, set the `model` (`gatv2`, `graphsage` or `mlp`) and
+1. In the construction's graph file, set the `model` (`gatv2`, `rgatv2` for graphs with
+   several edge types, `graphsage` or `mlp`) and
    its matched no-graph `baseline` (normally `mlp`), plus `extra_model_features` and
    `model_edge_attrs` if a builder adds columns the model should see. `lead_lag` uses
    `leadlag` with the baseline `lstm`, which read each node's recent bars; its doc lists
