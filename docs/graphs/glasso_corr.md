@@ -35,12 +35,17 @@ lead-lag network, which has to beat this construction's held-out rank IC.
 
 ## Params
 
-| Param | Meaning |
-| :-- | :-- |
-| `window_bars` | returns per estimate. Must be `<= features.min_history_bars`, which `build_snapshots` checks. |
-| `alpha` | graphical lasso penalty on the correlation matrix. Larger is usually sparser, but on highly correlated data the edge count is not monotone in it. |
-| `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. |
-| `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. |
+The graph file is laid out in sections: §1 construction (fixed), §2 shared data side
+(`params`, `features`, `extra_model_features`), §3 GNN (`model`, `model_edge_attrs`), §4
+baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCOL.md`,
+"Settings: tuned vs fixed". The Sweep column says whether a param is a tuning choice.
+
+| Param | Meaning | Sweep |
+| :-- | :-- | :-- |
+| `window_bars` | returns per estimate. Must be `<= features.min_history_bars`, which `build_snapshots` checks (`gnns sweep` raises `min_history_bars` to cover it). | tunable |
+| `alpha` | graphical lasso penalty on the correlation matrix. Larger is usually sparser, but on highly correlated data the edge count is not monotone in it. | tunable |
+| `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. | tunable |
+| `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. | fixed (a data-quality floor) |
 
 If graphical lasso fails to converge at `alpha`, the builder retries at double the alpha
 (up to 1, an empty graph) and logs a warning with the date. Many warnings on a new universe

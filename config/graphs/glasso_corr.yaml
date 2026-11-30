@@ -1,5 +1,8 @@
+# --- 1. CONSTRUCTION, FIXED ---
 builder: residual_glasso
 universe: sector_etfs
+
+# --- 2. SHARED DATA SIDE: tuned in stage 1, then fixed for stage 2 ---
 params:
   window_bars: 60           # returns per estimate; <= features.min_history_bars
   alpha: 0.1                # graphical lasso penalty on the correlation matrix; larger = sparser
@@ -7,25 +10,42 @@ params:
                             # none: partial correlation already conditions on the other
                             # nodes, which span the market
   min_coverage: 0.9         # share of the window's returns a node needs to get edges
-
 features:                   # this construction's equity node features
   min_history_bars: 60      # bar-axis positions before t; >= every window here
+                            # (derived: gnns sweep raises it to the grid's longest window)
   list:
     - {name: momentum, bars: 20}
     - {name: momentum, bars: 60}
     - {name: volatility, bars: 20}
 extra_model_features: []    # builder-added node columns to also feed the model
-model_edge_attrs: []        # edge columns fed to the model (edge_weight = |pcorr| always is);
-                            # available: pcorr (signed), corr (residual correlation)
 
+# --- 3. GNN, tuned in stage 1 ---
 model:                      # gatv2 | graphsage | mlp; other keys are model arguments
   name: gatv2
   hidden: 32
   layers: 2                 # sparse graph: a second hop reaches names the first does not
   heads: 2
   dropout: 0.1
+  train: {}                 # this model's overrides of config.yaml train: (not seed)
+model_edge_attrs: []        # edge columns fed to the model (edge_weight = |pcorr| always is);
+                            # available: pcorr (signed), corr (residual correlation)
+
+# --- 4. BASELINE, tuned in stage 2 ---
 baseline:                   # matched no-graph baseline: same features, no edges
   name: mlp
   hidden: 32                # same width and depth as the model
   layers: 2
   dropout: 0.1
+  train: {}                 # this model's overrides of config.yaml train: (not seed)
+
+# --- 5. SWEEP (gnns sweep) ---
+# Keys are paths in this file. Which section each grid may sweep:
+# docs/RESEARCH_PROTOCOL.md, "Settings: tuned vs fixed".
+sweep:
+  seeds: [0, 1, 2]
+  model_grid:               # sections 2 and 3
+    params.window_bars: [60, 90]
+    params.alpha: [0.1, 0.2, 0.4]
+  baseline_grid:            # section 4
+    baseline.hidden: [16, 32]
+    baseline.dropout: [0.0, 0.1]
