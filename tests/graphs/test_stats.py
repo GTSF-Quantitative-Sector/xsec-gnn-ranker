@@ -198,3 +198,11 @@ def test_more_nodes_than_returns_goes_straight_to_admm():
     assert est.solver == "admm"
     assert np.isfinite(est.pcorr).all() and np.array_equal(est.pcorr, est.pcorr.T)
     assert 0 < (est.pcorr != 0).sum() < 80 * 79  # sparse, not empty
+
+
+def test_degree_counts_only_nodes_in_the_estimate():
+    pcorr = np.zeros((4, 4))
+    pcorr[0, 1] = pcorr[1, 0] = 0.3
+    assert centrality(pcorr, "degree") == pytest.approx([1 / 3, 1 / 3, 0, 0])
+    used = np.array([True, True, True, False])  # node 3 had too little data
+    assert centrality(pcorr, "degree", used) == pytest.approx([1 / 2, 1 / 2, 0, 0])

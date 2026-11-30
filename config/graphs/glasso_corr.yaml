@@ -38,7 +38,8 @@ model:                      # gatv2 | rgatv2 | graphsage | mlp; other keys are m
   dropout: 0.1
   train: {}                 # this model's overrides of config.yaml train: (not seed)
 model_edge_attrs: []        # edge columns fed to the model (edge_weight = |pcorr| always is);
-                            # available: pcorr (signed), corr (residual correlation)
+                            # available: pcorr (signed), corr (the window's correlation,
+                            # of residuals only with market: universe_mean)
 
 # --- 4. BASELINE, tuned in stage 2 ---
 baseline:                   # matched no-graph baseline: same features, no edges

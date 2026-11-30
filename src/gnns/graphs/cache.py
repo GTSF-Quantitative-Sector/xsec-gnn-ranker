@@ -44,7 +44,12 @@ def cached_precision(emp: np.ndarray, alpha: float, returns: int) -> tuple[np.nd
         vals=p[rows, cols],
         solver=np.array(solver),
     )
-    tmp.replace(path)  # atomic: a crash never leaves a half-written entry
+    try:
+        tmp.replace(path)  # atomic: a crash never leaves a half-written entry
+    except PermissionError:
+        # Windows won't replace a file another process has open; that process is reading
+        # the same solve, already stored, so this copy isn't needed.
+        tmp.unlink(missing_ok=True)
     return p, solver
 
 

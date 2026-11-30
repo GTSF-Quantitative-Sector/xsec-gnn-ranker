@@ -65,18 +65,20 @@ def residualize(rets: np.ndarray, market: np.ndarray) -> np.ndarray:
 CENTRALITY = ("degree", "strength", "eigenvector")
 
 
-def centrality(pcorr: np.ndarray, kind: str) -> np.ndarray:
+def centrality(pcorr: np.ndarray, kind: str, used: np.ndarray | None = None) -> np.ndarray:
     """[nodes] a node's centrality in the partial-correlation graph (weights |pcorr|).
 
-    degree: share of the other nodes it links to. strength: sum of its |pcorr|.
-    eigenvector: the leading eigenvector of |pcorr|, scaled to a maximum of 1 (all 0
-    without edges; on a disconnected graph it covers the strongest component only).
+    degree: share of the other nodes in the estimate (`used`, default all) it links to, so
+    nodes left out for missing data don't lower everyone's degree. strength: sum of its
+    |pcorr|. eigenvector: the leading eigenvector of |pcorr|, scaled to a maximum of 1 (all
+    0 without edges; on a disconnected graph it covers the strongest component only).
     """
     a = np.abs(pcorr)
     np.fill_diagonal(a, 0.0)
     n = len(a)
     if kind == "degree":
-        return (a > 0).sum(axis=1) / max(n - 1, 1)
+        others = (n if used is None else int(np.sum(used))) - 1
+        return (a > 0).sum(axis=1) / max(others, 1)
     if kind == "strength":
         return a.sum(axis=1)
     if kind == "eigenvector":
