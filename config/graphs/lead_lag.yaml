@@ -12,6 +12,8 @@ params:
   seq_bars: 10              # bars per node the LSTM reads; more than the model's lags.
                             # Not sweepable: the model and extra_model_features repeat it
   channels: [ret, open, high, low, volume]  # not sweepable, for the same reason
+  lead_lag_signal: 0        # lags to scan for the statistical baseline (0 = off). On: columns
+                            # ll_signal and ll_lag; list them first in extra_model_features
 features:                   # this construction's static node features, as in glasso_corr
   min_history_bars: 60      # bar-axis positions before t; >= window_bars and seq_bars
                             # (derived: gnns sweep raises it to the grid's longest window)

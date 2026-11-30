@@ -117,8 +117,14 @@ correlation builder that exercises the pipeline end to end.
 - The price lookback is `max(window_bars, seq_bars) + 1`; graphical lasso still sees only
   its last `window_bars` returns (tested with `seq_bars` > `window_bars`).
 - Sequence models read the last `channels x seq_bars` model columns, so `check_config`
-  requires `extra_model_features` to be exactly the sequence columns and every model spec
-  with `seq_bars` or `channels` to match `params`, before any data is loaded.
+  requires `extra_model_features` to end with exactly the sequence columns (before them
+  only `ll_signal` and `ll_lag`, which need `lead_lag_signal`) and every model spec with
+  `seq_bars` or `channels` to match `params`, before any data is loaded.
+- `lead_lag_signal`: the statistical baseline for the learned model, on the same
+  candidates. Per edge, the lag with the largest |lagged cross-correlation| over the
+  window; the follower's `ll_signal` is its leaders' moves since that lag weighted by those
+  correlations, so a negative lead counts against. Same idea as `leadlag`'s attention, with
+  fixed statistics in place of learned ones.
 
 ## Open questions
 
