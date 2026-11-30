@@ -47,6 +47,7 @@ baseline, §5 `sweep:`. What `gnns sweep` does with each: `docs/RESEARCH_PROTOCO
 | `market` | series regressed out of each window's returns before graphical lasso (default `none`). `none`: partial correlation already conditions each pair on every other node, which together span the market. `universe_mean`: each node's leave-one-out mean of the others, with intercept and beta by OLS over the window; on small universes it hides edges between names that share a factor. | tunable |
 | `neighbor_momentum` | bar counts k (default none); each adds a node column `nbr_mom_<k>`, the node's neighbors' return over the last k bars weighted by pcorr / sum of \|pcorr\| (a negatively linked neighbor's rise counts as a fall; a node without neighbors gets the column's median). Each k must be `<= window_bars`. The columns reach the models only when listed in `extra_model_features`, so the plain `mlp` baseline can use the graph through them. | fixed: changes the column set that `extra_model_features` lists |
 | `signed_edges` | `false` (default): one edge type, `partial_corr`. `true`: two, `positive` and `negative` by the sign of the partial correlation, so the relation-aware `rgatv2` (`relations: 2`) learns separate attention and weights for each, as THGNN does with positive and negative correlation. Edges, weights and columns are otherwise the same. | tunable, together with `model.name: rgatv2` (a separate sweep, since the architecture is fixed per sweep) |
+| `persist_windows`, `persist_min`, `persist_step` | persistent edges (default 1, 1, 5: off). With `persist_windows` > 1, an edge is kept only if it is also nonzero in at least `persist_min` of the last `persist_windows` windows, which end `persist_step` bars apart (the current one included; its value is today's). The price window grows by `(persist_windows - 1) * persist_step` bars, so `features.min_history_bars` must cover that too (`gnns sweep` raises it). The earlier windows are earlier snapshots' windows when `persist_step` is a multiple of `horizon_bars`, so their solves come from the cache. | tunable |
 | `min_coverage` | share of the window's returns a node needs to join the estimate (default 0.9). Its other gaps are filled with the mean after standardizing. A node below it stays in the snapshot with no edges and is scored on its own features. | fixed (a data-quality floor) |
 
 The estimate always uses the requested `alpha`. With fewer nodes than returns, sklearn's
@@ -123,3 +124,21 @@ Nothing significant: `rgatv2`'s test IC has t 0.7, it is ahead in 2 of 3 seeds, 
 validation IC is below the default's, so a sweep, which selects on validation, would not
 pick it. With `market: none` only about 5% of ETF edges are negative, so the split mostly
 adds the node's own transform. Worth a sweep on the S&P 500, where both signs are common.
+
+Persistent edges, sector ETFs, 2026-11-30. Edges are already fairly stable here: 94% of a
+snapshot's edges were in the one before, 89% in all of the last three, and an edge's run
+lasts a median of 4 snapshots. So the test asks for more: an edge must be in 3 windows 20
+bars apart (`persist_windows: 3`, `persist_min: 3`, `persist_step: 20`), which keeps 77% of
+edges (30 to 23 per snapshot). Both settings use `features.min_history_bars: 100`, so the
+folds match; seeds 0 to 2.
+
+| Setting | Val IC, `gatv2` | Test IC, `gatv2` | Test IC, `mlp` |
+| :-- | --: | --: | --: |
+| default | 0.111 | -0.016 | -0.009 |
+| persistent edges | 0.120 | +0.003 | -0.009 |
+
+The first variant where validation and test agree: `gatv2` gains +0.019 (sd 0.011) test IC,
+positive in all 3 seeds, and 0.009 validation IC. It still has no signal (t 0.1): on these
+ETFs persistence stops the graph from hurting rather than making it help. The seeds share
+the same data, so the consistency across them is not significance. Include it in the S&P
+500 grid.

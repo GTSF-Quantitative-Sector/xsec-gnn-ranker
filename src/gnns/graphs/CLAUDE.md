@@ -58,6 +58,10 @@ correlation builder that exercises the pipeline end to end.
   momentum", Pu et al. 2023). They give the graph's signal to a model without edges: the
   `mlp` with them minus the `mlp` without them measures the graph's signal, and the GNN's
   lift over the `mlp` with them measures what message passing adds beyond it.
+- `persist_windows` / `persist_min` / `persist_step`: keep an edge only if it is nonzero in
+  enough of the last windows (each ends by `t`, so no look-ahead); network momentum and
+  edges use the filtered graph. On ETFs, windows 20 bars apart moved `gatv2` from -0.016
+  to +0.003 test IC, positive in all 3 seeds (`docs/graphs/glasso_corr.md`).
 - `signed_edges`: edge type 0 `positive`, 1 `negative` by the sign of pcorr, for `rgatv2`.
   The other way to show the model the sign is `model_edge_attrs: [pcorr]` with `gatv2`.
 - **`market: none` is the default.** Partial correlation conditions each pair on every
