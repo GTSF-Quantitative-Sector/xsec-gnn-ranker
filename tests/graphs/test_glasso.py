@@ -134,6 +134,42 @@ def test_signed_edges_split_the_edges_by_sign():
     assert kinds == {0, 1}
 
 
+def _edges(s) -> set[tuple[int, int]]:
+    return set(zip(*s.edge_index.tolist(), strict=True))
+
+
+def test_persistence_keeps_the_edges_present_in_enough_windows():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    wide = prices.pivot(on="ticker", index="timestamp", values="close").sort("timestamp")
+    closes = wide.select(TICKERS).to_numpy()
+    nonzero = []
+    for back in (0, 5, 10):  # the current window and the two before it, 5 bars apart
+        window = closes[len(closes) - back - 31 : len(closes) - back]
+        est = glasso_partial_corr(window[1:] / window[:-1] - 1, 0.05, 0.9)
+        nonzero.append(est.pcorr != 0)
+    in_all = set(zip(*np.nonzero(nonzero[0] & nonzero[1] & nonzero[2]), strict=True))
+
+    strict = _builder(prices, persist_windows=3, persist_min=3).build(t)
+    assert _edges(strict) == in_all
+    assert _edges(strict) <= _edges(_builder(prices).build(t))
+    # Needing 1 of 3 keeps exactly today's edges: an edge must exist today to have a value.
+    assert _edges(_builder(prices, persist_windows=3, persist_min=1).build(t)) == _edges(
+        _builder(prices).build(t)
+    )
+    assert _builder(prices, persist_windows=3).lookbacks()["prices"] == 31 + 10
+
+
+def test_persistence_sees_no_future():
+    prices = _prices()
+    t = prices["timestamp"].unique().sort()[60]
+    params = {"persist_windows": 3, "persist_min": 2}
+    full = _builder(prices, **params).build(t)
+    truncated = _builder(prices.filter(pl.col("timestamp") <= t), **params).build(t)
+    assert np.array_equal(full.edge_index, truncated.edge_index)
+    assert np.array_equal(full.edge_attr, truncated.edge_attr)
+
+
 def test_neighbor_momentum_sees_no_future():
     prices = _prices()
     t = prices["timestamp"].unique().sort()[50]
@@ -152,6 +188,9 @@ def test_neighbor_momentum_sees_no_future():
         {"neighbor_momentum": [0]},
         {"neighbor_momentum": [31]},
         {"neighbor_momentum": [5, 5]},
+        {"persist_windows": 2, "persist_min": 0},
+        {"persist_windows": 2, "persist_min": 3},
+        {"persist_windows": 2, "persist_step": 0},
     ],
 )
 def test_bad_params_raise(params):

@@ -10,6 +10,10 @@ MLP can use the graph's signal and the GNN's gain over it can be measured.
 `signed_edges` makes positive and negative partial correlations two edge types, for a
 relation-aware model (`rgatv2`), as THGNN does with positive and negative correlation.
 
+`persist_windows` > 1 keeps only edges that are also nonzero in at least `persist_min` of
+the last `persist_windows` windows (`persist_step` bars apart, the current one included):
+sparse graphical lasso graphs change a lot from window to window.
+
 `market` picks a series to regress out first. `none` (the default) needs none: partial
 correlation conditions each pair on every other node, and together they span the market.
 `universe_mean` (leave-one-out mean of the other nodes) is a variant; on small universes
@@ -90,43 +94,58 @@ class ResidualGlassoBuilder(GraphBuilder):
         min_coverage: float = 0.9,
         neighbor_momentum: Sequence[int] = (),
         signed_edges: bool = False,
+        persist_windows: int = 1,
+        persist_min: int = 1,
+        persist_step: int = 5,
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
         if any(not 1 <= k <= window_bars for k in neighbor_momentum):
             raise ValueError("neighbor_momentum bars must be between 1 and window_bars")
         if len(set(neighbor_momentum)) != len(neighbor_momentum):
             raise ValueError("neighbor_momentum bars must not repeat")
+        if not 1 <= persist_min <= persist_windows or persist_step < 1:
+            raise ValueError("need 1 <= persist_min <= persist_windows and persist_step >= 1")
         self.window_bars = window_bars
         self.alpha = alpha
         self.market = market
         self.min_coverage = min_coverage
         self.neighbor_momentum = list(neighbor_momentum)
         self.signed_edges = signed_edges
+        self.persist_windows, self.persist_min = persist_windows, persist_min
+        self.persist_step = persist_step
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
-        # window_bars returns need window_bars + 1 closes.
-        return {"prices": self.window_bars + 1, "features": 1}
+        # window_bars returns need window_bars + 1 closes; persistence adds the earlier
+        # windows, each persist_step bars before the next.
+        extra = (self.persist_windows - 1) * self.persist_step
+        return {"prices": self.window_bars + extra + 1, "features": 1}
 
     def build_at(self, t: datetime, inputs: dict[str, pl.DataFrame]) -> GraphSnapshot:
         feats = inputs["features"].sort("ticker")
         nodes = feats["ticker"].to_list()
         static = [c for c in feats.columns if c not in ("timestamp", "ticker")]
         closes = price_panel(inputs["prices"], nodes)
-        est = window_partial_corr(
-            t, closes, alpha=self.alpha, market=self.market, min_coverage=self.min_coverage
-        )
+        est = self._estimate(t, closes, 0)
+        pcorr = est.pcorr
+        if self.persist_windows > 1:
+            # Keep an edge only if it is also in enough of the earlier windows (all end by t;
+            # each is a window an earlier snapshot already solved, so the cache has it).
+            seen = (pcorr != 0).astype(np.int64)
+            for back in range(1, self.persist_windows):
+                seen += self._estimate(t, closes, back * self.persist_step).pcorr != 0
+            pcorr = np.where(seen >= self.persist_min, pcorr, 0.0)
         # Network momentum columns; a node with no neighbor gets the column's median.
-        momentum = [neighbor_momentum(est.pcorr, closes, k) for k in self.neighbor_momentum]
+        momentum = [neighbor_momentum(pcorr, closes, k) for k in self.neighbor_momentum]
         momentum = [np.where(np.isnan(m), _median_or_zero(m), m) for m in momentum]
         feature_names = static + [f"nbr_mom_{k}" for k in self.neighbor_momentum]
         x = np.column_stack([feats.select(static).to_numpy(), *momentum])
 
         # Each unordered pair with a nonzero partial correlation, once.
         i, j = np.triu_indices(len(nodes), k=1)
-        keep = est.pcorr[i, j] != 0
+        keep = pcorr[i, j] != 0
         i, j = i[keep], j[keep]
-        pc = est.pcorr[i, j].astype(np.float32)
+        pc = pcorr[i, j].astype(np.float32)
         # signed_edges: positive and negative partial correlations as two relations.
         kind = (pc < 0).astype(np.int64) if self.signed_edges else np.zeros(len(pc), np.int64)
         edge_index, edge_weight, edge_type, edge_attr = add_reverse_edges(
@@ -151,6 +170,17 @@ class ResidualGlassoBuilder(GraphBuilder):
             edge_type_names=("positive", "negative") if self.signed_edges else ("partial_corr",),
             edge_attr=edge_attr,
             edge_attr_names=np.array(["pcorr", "corr"]),
+        )
+
+    def _estimate(self, t: datetime, closes: np.ndarray, back: int) -> PartialCorr:
+        """The estimate on the window ending `back` bars before the last row of `closes`."""
+        end = len(closes) - back
+        return window_partial_corr(
+            t,
+            closes[max(end - self.window_bars - 1, 0) : end],
+            alpha=self.alpha,
+            market=self.market,
+            min_coverage=self.min_coverage,
         )
 
 
