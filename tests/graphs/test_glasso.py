@@ -172,14 +172,19 @@ def test_persistence_reuses_earlier_snapshots_solves_after_a_node_joins(monkeypa
     solves = []
     real = cache.glasso_precision
     monkeypatch.setattr(cache, "glasso_precision", lambda *a: solves.append(a) or real(*a))
-    b = _builder(prices, persist_windows=3, persist_min=2)
+    b = _builder(prices, persist_windows=3, persist_min=3)
     assert "EEE" not in b.build(ts[42]).node_ids  # snapshots 5 bars apart, as the windows
     for i in (47, 52):
         before = len(solves)
-        assert "EEE" in b.build(ts[i]).node_ids
+        b.build(ts[i])
         # Only that date's own window is new; the two before it are earlier snapshots'
         # solves, the one at bar 42 made without EEE.
         assert len(solves) - before == 1
+    # At bar 47 EEE was a node in neither earlier window, so its pairs are judged on today
+    # alone: it keeps today's edges instead of losing them all.
+    s, plain = b.build(ts[47]), _builder(prices).build(ts[47])
+    eee = int(np.flatnonzero(s.node_ids == "EEE")[0])
+    assert {e for e in _edges(plain) if eee in e} == {e for e in _edges(s) if eee in e} != set()
 
 
 def test_persistence_sees_no_future():

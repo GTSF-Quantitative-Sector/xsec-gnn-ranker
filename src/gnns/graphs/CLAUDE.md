@@ -62,7 +62,8 @@ correlation builder that exercises the pipeline end to end.
   enough of the last windows (each ends by `t`, so no look-ahead); network momentum and
   edges use the filtered graph. Each earlier window is estimated on its own date's node
   set, as that date's snapshot was, so its solve is a cache hit even after membership
-  changes (on today's nodes it would miss whenever one joined or left). On ETFs, windows 20 bars apart moved `gatv2` from -0.016
+  changes (on today's nodes it would miss whenever one joined or left). A pair is judged
+  only on windows where both were nodes, so a new member keeps today's edges. On ETFs, windows 20 bars apart moved `gatv2` from -0.016
   to +0.003 test IC, positive in all 3 seeds (`docs/graphs/glasso_corr.md`).
 - `centrality` (`stats.centrality`): columns `cent_degree`, `cent_strength`,
   `cent_eigenvector` from the kept edges. Beware slow-moving columns on a small universe:

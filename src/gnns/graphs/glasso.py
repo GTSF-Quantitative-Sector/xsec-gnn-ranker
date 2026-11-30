@@ -190,18 +190,20 @@ class ResidualGlassoBuilder(GraphBuilder):
     def _earlier_edges(
         self, inputs: dict[str, pl.DataFrame], nodes: list[str], back: int
     ) -> np.ndarray:
-        """[nodes, nodes] bool: the edges of the estimate `back` bars before t, made on that
-        date's own node set, exactly as that date's snapshot made it. So when `back` is a
-        multiple of `horizon_bars` the solve is a cache hit even if nodes joined or left
-        since. A node that wasn't eligible then has no edges in it."""
+        """[nodes, nodes] bool: whether each pair counts as linked in the window `back`
+        bars before t. That window is estimated on its own date's node set, exactly as that
+        date's snapshot was, so when `back` is a multiple of `horizon_bars` the solve is a
+        cache hit even after nodes joined or left. A pair with a node that wasn't eligible
+        then counts as linked: it is judged only on windows where both were nodes, so a
+        stock that just joined the universe keeps today's edges rather than losing all of
+        them until it has been a member for the whole persistence span."""
         n = len(nodes)
-        out = np.zeros((n, n), dtype=bool)
+        out = np.ones((n, n), dtype=bool)
         dates = inputs["prices"]["timestamp"].unique().sort()
         if back >= len(dates):
             return out
         day = dates[len(dates) - 1 - back]
-        feats = inputs["features"].filter(pl.col("timestamp") == day)
-        then = feats["ticker"].sort().to_list()
+        then = inputs["features"].filter(pl.col("timestamp") == day)["ticker"].sort().to_list()
         if not then:
             return out
         est = self._estimate(day, price_panel(inputs["prices"], then), back)
