@@ -8,6 +8,9 @@ correlation conditions each pair on every other node, and together they span the
 `universe_mean` (leave-one-out mean of the other nodes) is a variant; on small universes
 it absorbs any factor a few names share and hides their edge (src/gnns/graphs/CLAUDE.md
 has the numbers).
+
+The Phase 2 lead-lag builder takes its candidate leaders from the same estimate, through
+`check_params`, `price_panel` and `window_partial_corr`.
 """
 
 import logging
@@ -18,11 +21,50 @@ import polars as pl
 
 from gnns.data.snapshot import GraphSnapshot, add_reverse_edges
 from gnns.graphs.base import GraphBuilder
-from gnns.graphs.stats import glasso_partial_corr, leave_one_out_mean, residualize
+from gnns.graphs.stats import (
+    PartialCorr,
+    glasso_partial_corr,
+    leave_one_out_mean,
+    residualize,
+)
 
 log = logging.getLogger(__name__)
 
 MARKETS = ("none", "universe_mean")
+
+
+def check_params(window_bars: int, alpha: float, market: str, min_coverage: float) -> None:
+    """Raise on settings the estimate can't use."""
+    if market not in MARKETS:
+        raise ValueError(f"unknown market {market!r}; valid: {list(MARKETS)}")
+    if window_bars < 3 or alpha <= 0 or not 0 < min_coverage <= 1:
+        raise ValueError("need window_bars >= 3, alpha > 0 and 0 < min_coverage <= 1")
+
+
+def price_panel(prices: pl.DataFrame, nodes: list[str], column: str = "close") -> np.ndarray:
+    """[bars, nodes] of one price column, oldest bar first; NaN where a node has no bar."""
+    wide = prices.pivot(on="ticker", index="timestamp", values=column)
+    return (
+        wide.sort("timestamp")
+        .select(
+            pl.col(n) if n in wide.columns else pl.lit(None, pl.Float64).alias(n) for n in nodes
+        )
+        .to_numpy()
+        .astype(np.float64)
+    )
+
+
+def window_partial_corr(
+    t: datetime, closes: np.ndarray, *, alpha: float, market: str, min_coverage: float
+) -> PartialCorr:
+    """Graphical lasso partial correlations of the returns in `closes` [bars, nodes]."""
+    rets = closes[1:] / closes[:-1] - 1
+    if market == "universe_mean":
+        rets = residualize(rets, leave_one_out_mean(rets))
+    est = glasso_partial_corr(rets, alpha, min_coverage)
+    if est.alpha != alpha:
+        log.warning("%s: graphical lasso converged only at alpha=%g", t, est.alpha)
+    return est
 
 
 class ResidualGlassoBuilder(GraphBuilder):
@@ -36,10 +78,7 @@ class ResidualGlassoBuilder(GraphBuilder):
         market: str = "none",
         min_coverage: float = 0.9,
     ) -> None:
-        if market not in MARKETS:
-            raise ValueError(f"unknown market {market!r}; valid: {list(MARKETS)}")
-        if window_bars < 3 or alpha <= 0 or not 0 < min_coverage <= 1:
-            raise ValueError("need window_bars >= 3, alpha > 0 and 0 < min_coverage <= 1")
+        check_params(window_bars, alpha, market, min_coverage)
         self.window_bars = window_bars
         self.alpha = alpha
         self.market = market
@@ -55,22 +94,13 @@ class ResidualGlassoBuilder(GraphBuilder):
         nodes = feats["ticker"].to_list()
         feature_names = [c for c in feats.columns if c not in ("timestamp", "ticker")]
 
-        wide = inputs["prices"].pivot(on="ticker", index="timestamp", values="close")
-        closes = (
-            wide.sort("timestamp")
-            .select(
-                pl.col(n) if n in wide.columns else pl.lit(None, pl.Float64).alias(n) for n in nodes
-            )
-            .to_numpy()
-            .astype(np.float64)
+        est = window_partial_corr(
+            t,
+            price_panel(inputs["prices"], nodes),
+            alpha=self.alpha,
+            market=self.market,
+            min_coverage=self.min_coverage,
         )
-        rets = closes[1:] / closes[:-1] - 1
-
-        if self.market == "universe_mean":
-            rets = residualize(rets, leave_one_out_mean(rets))
-        est = glasso_partial_corr(rets, self.alpha, self.min_coverage)
-        if est.alpha != self.alpha:
-            log.warning("%s: graphical lasso converged only at alpha=%g", t, est.alpha)
 
         # Each unordered pair with a nonzero partial correlation, once.
         i, j = np.triu_indices(len(nodes), k=1)

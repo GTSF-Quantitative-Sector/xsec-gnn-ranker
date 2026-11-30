@@ -82,6 +82,23 @@ correlation builder that exercises the pipeline end to end.
   if it is slow, consider a larger alpha, splitting the problem into the connected blocks
   of |corr| > alpha (exact for graphical lasso), or the snapshot cache below.
 
+## Lead-lag builder (`lead_lag`, `leadlag.py`)
+
+- Phase 2. Edges are candidate leaders, directed leader -> follower (`edge_index[0]` is
+  the leader): each node's `top_n` largest nonzero |pcorr| from Phase 1's estimate. The
+  builder calls `glasso.check_params`, `price_panel` and `window_partial_corr`, so it needs
+  no exported neighbor table, and with `top_n` >= N - 1 its pairs are exactly
+  `glasso_corr`'s edges (tested). Short lists are not filled from plain correlation.
+- Node columns: the static features, then `<channel>_<k>` (`sequence_columns`), channel
+  by channel, `k = 0` the bar ending at `t`. Not prescaled: ranked across nodes bar by bar.
+  Gaps get the bar's cross-sectional median, the FeatureEngine's rule. `volume` is log
+  volume minus the node's own window mean, so its rank is not a size rank.
+- The price lookback is `max(window_bars, seq_bars) + 1`; graphical lasso still sees only
+  its last `window_bars` returns (tested with `seq_bars` > `window_bars`).
+- Sequence models read the last `channels x seq_bars` model columns, so `check_config`
+  requires `extra_model_features` to be exactly the sequence columns and every model spec
+  with `seq_bars` or `channels` to match `params`, before any data is loaded.
+
 ## Open questions
 
 - Snapshots are built in memory at the start of each run; there is no disk cache. When a

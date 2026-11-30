@@ -70,3 +70,32 @@ loop. This layer reads machine settings.
 - Single-node types and values shared by every node at `t` can't be normalized
   cross-sectionally (rank makes them 0). The builder scales them itself, as time-series
   scaling from data known by `t`, and marks them `feature_prescaled`.
+
+## Sequence models (`lstm`, `leadlag`)
+
+- Model columns are the static features, then `channels x seq_bars` sequence columns,
+  channel by channel, newest bar first (the `lead_lag` builder's `<channel>_<k>`). The
+  model spec repeats `seq_bars` and the channel count; the builder's `check_config`
+  checks them. One LSTM reads every node's bars; one hidden layer scores its last state,
+  the static features and, for `leadlag`, the leader message. `lstm` is `leadlag` without
+  the message: the matched baseline for lead-lag lift.
+- `leadlag` (Phase 2), lag d = 1 .. `lags`: the follower trails the leader by d bars.
+  Score of (candidate, d): cosine similarity of the follower's state now and the
+  candidate's state d bars before `t`, in one learned projection, times a learned
+  sharpness (starts at 5), plus a learned per-lag bias and a learned term on the edge
+  columns (starts at zero). Softmax over all of a follower's pairs, keep the `top_k`, no
+  rescaling: rescaled weights sum to 1 whatever the scores, so lowering every kept pair
+  together changes nothing and poor picks can stay kept. Value: the candidate's bars
+  `k = 0 .. d-1` summed, the move the follower has not made yet. `leaders(data)` returns
+  the kept pairs for analysis.
+- These choices come from the planted test (`tests/train/test_planted_lead_lag.py`, best
+  possible IC 0.51):
+  - Value taken at the key's own lag (the matched bar, which the follower has already
+    repeated): IC 0.21, the right pair 24% of the time.
+  - With a weight of 1 on the true leader's edge and 0 on the others, a hint the model
+    only has to learn to trust: rescaled top-k weights and a randomly signed prior found
+    the true leader 2% of the time. Unrescaled weights and a prior starting at zero: still
+    0%, because a plain distance between states starts with nearly equal weights (about
+    0.12 on each of 9 pairs) and the hint never took hold.
+  - Cosine similarity with a learned sharpness: IC 0.33 and the right pair 85% of the
+    time (plain distance: 0.31 and 70%); with the hint, 0.42 and 100%.

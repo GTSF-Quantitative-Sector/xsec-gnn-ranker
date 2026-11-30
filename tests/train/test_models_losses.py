@@ -55,11 +55,18 @@ def test_listmle_ignores_masked_nodes_and_keeps_snapshots_separate():
     assert listmle(s, y, mask, batch).item() == pytest.approx(one.item())
 
 
+# Sequence models read their last seq_bars x channels columns as each node's bars.
+SEQUENCE = {
+    "lstm": {"seq_bars": 3, "channels": 1},
+    "leadlag": {"seq_bars": 3, "channels": 1, "lags": 2},
+}
+
+
 @pytest.mark.parametrize("name", sorted(MODELS))
 def test_models_score_every_node_and_learn(name):
     torch.manual_seed(0)
     batch = Batch.from_data_list([_sample(), _sample()])
-    model = build_model({"name": name, "hidden": 8}, _sample())
+    model = build_model({"name": name, "hidden": 8} | SEQUENCE.get(name, {}), _sample())
     scores = model(batch)
     assert scores.shape == (8,)
     listmle(scores, batch["y"], batch["label_mask"], batch["batch"]).backward()

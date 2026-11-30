@@ -179,6 +179,7 @@ Available constructions:
 | `sector_etf_corr` | 11 sector ETFs, edges = rolling return correlation; exercises the pipeline | [docs/graphs/sector_etf_corr.md](docs/graphs/sector_etf_corr.md) |
 | `macro_sensitivity` | sector ETFs + 5 macro nodes (rates, credit, VIX, oil, gold), edges = rolling ridge betas; its macro dataset is built by `gnns build-data` while selected | [docs/graphs/macro_sensitivity.md](docs/graphs/macro_sensitivity.md) |
 | `glasso_corr` | 11 sector ETFs, sparse edges = graphical lasso partial correlations of daily returns, weighted by magnitude | [docs/graphs/glasso_corr.md](docs/graphs/glasso_corr.md) |
+| `lead_lag` | 11 sector ETFs; each node's strongest partial correlations are candidate leaders, and the `leadlag` model picks leaders and lags from their recent bars | [docs/graphs/lead_lag.md](docs/graphs/lead_lag.md) |
 
 1. The team default construction is `graph: <name>` in `config/config.yaml`. To try another
    one locally, put `graph: <name>` in `config/machine.yaml` (see Setup). Everything
@@ -217,7 +218,9 @@ Needs the construction's universe and the `benchmarks` universe built (`gnns bui
 
 1. In the construction's graph file, set the `model` (`gatv2`, `graphsage` or `mlp`) and
    its matched no-graph `baseline` (normally `mlp`), plus `extra_model_features` and
-   `model_edge_attrs` if a builder adds columns the model should see.
+   `model_edge_attrs` if a builder adds columns the model should see. `lead_lag` uses
+   `leadlag` with the baseline `lstm`, which read each node's recent bars; its doc lists
+   the extra settings they need.
 2. Shared settings in `config/config.yaml`: `train` (loss, learning rate, batch size,
    epochs, early-stopping patience, seed), `eval` (quantiles, permutation repeats,
    rolling-IC window), `backtest` (see "Backtest") and `normalize`. `train` holds the

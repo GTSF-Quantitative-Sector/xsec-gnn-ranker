@@ -1,0 +1,105 @@
+# lead_lag
+
+Config: [`config/graphs/lead_lag.yaml`](../../config/graphs/lead_lag.yaml).
+Builder: `lead_lag` ([`src/gnns/graphs/leadlag.py`](../../src/gnns/graphs/leadlag.py)).
+Model: `leadlag`, baseline `lstm` ([`src/gnns/train/models.py`](../../src/gnns/train/models.py)).
+
+## Hypothesis
+
+One name's moves anticipate another's by a few bars, and that directional, lagged flow
+carries signal beyond the contemporaneous co-movement of `glasso_corr`. This is Phase 2 of
+the correlation track: instead of a fixed graph, the model picks each name's leaders and
+their lags at every snapshot, trained on the ranking objective. Lead-lag lift is
+`leadlag`'s test IC minus `lstm`'s (same encoder, head and inputs, no leaders). To justify
+its complexity it also has to beat `glasso_corr`'s held-out rank IC.
+
+## Nodes, edges, features
+
+- **Nodes:** the 11 GICS sector ETFs (`config/universes/sector_etfs.txt`), one node type
+  `equity`. Every node is a target. A node enters once it has `features.min_history_bars`
+  of history.
+- **Edges:** candidates, not answers. At each `t`, the same graphical lasso estimate as
+  `glasso_corr` (same window and settings); each node's `top_n` largest nonzero |partial
+  correlations| become directed edges leader to follower (`edge_index[0]` is the
+  candidate leader), type `candidate_leader`. `edge_weight = |pcorr|`; edge columns `pcorr`
+  and `corr`. A node with fewer nonzero partial correlations keeps fewer candidates (16%
+  of node-dates on the ETFs have fewer than 5); a node below `min_coverage` has none.
+- **Node features:** the graph file's `features.list` (momentum 20 and 60, volatility 20,
+  as in `glasso_corr`), then each channel's last `seq_bars` bars, named `<channel>_<k>`
+  with `k = 0` the bar ending at `t`:
+  - `ret`: close to close.
+  - `open`, `high`, `low`: relative to the same bar's close.
+  - `volume`: log volume minus its mean over the node's window, so ranking it across
+    nodes does not rank size.
+
+  They are not prescaled: the Dataset ranks each column across nodes, so bar by bar. A
+  missing value gets that bar's median across nodes. Turnover, in the project plan, needs
+  shares outstanding, which the data lacks.
+- **Model `leadlag`:** an LSTM reads each node's bars. Lag d (1 to `lags`) means the
+  follower trails the leader by d bars. Each (candidate, lag) pair is scored by how much
+  the follower's state now looks like the candidate's state d bars before `t` (cosine
+  similarity in a learned projection, times a learned sharpness), plus a learned per-lag
+  bias and a learned term on |pcorr|. Weights are a softmax over all of a follower's
+  pairs; the top `top_k` are kept. A kept pair passes on what the leader did since the
+  matched bar (its bars `k = 0 .. d-1`, summed), the move the follower has not made yet.
+  `LeadLagRanker.leaders(data)` returns the kept pairs with their lags and weights.
+
+## Datasets needed
+
+- `sector_etfs` prices (`gnns build-data`).
+- `benchmarks` prices for the backtest (SPY, BIL).
+- No extra `sources:`.
+
+## Params
+
+| Param | Meaning |
+| :-- | :-- |
+| `window_bars`, `alpha`, `market`, `min_coverage` | the graphical lasso estimate, as in [`glasso_corr`](glasso_corr.md). `window_bars` must be `<= features.min_history_bars`. |
+| `top_n` | candidate leaders per node: its strongest partial correlations. |
+| `seq_bars` | bars per node the model reads. Must be `<= features.min_history_bars` and more than the model's `lags`. |
+| `channels` | which of `ret`, `open`, `high`, `low`, `volume` to pass, in that order or any other. |
+
+Model arguments (`model:` in the graph file): `lags` (longest lead in bars, `< seq_bars`),
+`top_k` (pairs kept per follower), `hidden`, `dropout`, and `seq_bars` and `channels` (the
+channel count), which must match `params`. `extra_model_features` must list the sequence
+columns in order. `gnns build-graphs` checks all three before loading any data and prints
+the expected list if they differ.
+
+## Limitations
+
+- 11 nodes: 5 candidates out of 10 others is barely a restriction. On ETFs this run checks
+  the code; the stock universe (#1) is the test.
+- Snapshots are `horizon_bars` (5) apart and the label runs from the next open, so leaders
+  are re-picked at every snapshot rather than every day, and a one-bar lead that shows up
+  in the follower's overnight gap is already priced at entry. A lead longer than the
+  label has its catch-up only partly inside it.
+- The graph file repeats `seq_bars` and the channel count, and lists every sequence column.
+  A pattern in `extra_model_features` (a shared Dataset change) would remove the list.
+- Snapshot building is dominated by graphical lasso: 818 snapshots on 11 nodes take about
+  11 seconds, as for `glasso_corr`.
+
+## Status
+
+Phase 2 model and builder, run on sector ETFs only. Tuning and the held-out comparison with
+`glasso_corr` wait for the stock universe (#1).
+
+Planted test (`tests/train/test_planted_lead_lag.py`): 6 followers repeat a leader's bars
+2 bars later among 12 nodes, with 3 candidates each in random order and fresh series every
+snapshot. The best possible test IC is 0.51. `leadlag` reaches 0.33 (t 10.5) and puts its
+largest weight on the true leader at the true lag for 85% of followers; `lstm` gets -0.05.
+With a weight of 1 on the true leader's edge and 0 elsewhere, `leadlag` reaches 0.42 and
+finds the pair every time, which checks the |pcorr| prior's path.
+
+Sector-ETF runs, 2026-11-10: search folds only, 3 seeds each, default config unless named.
+Means over seeds; lift is `leadlag`'s test IC minus `lstm`'s on the same run, with its
+standard deviation across seeds.
+
+| Setting | Val IC, `leadlag` | Test IC, `leadlag` | Test IC, `lstm` | Lead-lag lift |
+| :-- | --: | --: | --: | --: |
+| `lead_lag` (lags 1 to 5) | 0.126 | -0.002 | +0.015 | -0.017 (sd 0.013) |
+| `lead_lag`, `lags: 1` | 0.120 | -0.012 | +0.015 | -0.028 (sd 0.010) |
+
+No lead-lag signal on the ETFs. No run's test IC reaches |t| 1.7, and the lift is negative
+in all 6 runs: on 11 names with 5 candidates each, the leader message adds noise. `lstm`
+alone is within noise of zero and of `glasso_corr`'s MLP (-0.007). As for Phase 1, the
+stock universe is the real test.
