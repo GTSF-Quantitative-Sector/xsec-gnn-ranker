@@ -62,6 +62,21 @@ def residualize(rets: np.ndarray, market: np.ndarray) -> np.ndarray:
     return np.where(ok & (n >= 3), resid, np.nan)
 
 
+def neighbor_momentum(pcorr: np.ndarray, closes: np.ndarray, bars: int) -> np.ndarray:
+    """[nodes] each node's neighbors' return over the last `bars` bars of `closes` [bars,
+    nodes], averaged with weights pcorr_ij / sum_j |pcorr_ij|, so a negatively linked
+    neighbor's rise counts as a fall ("network momentum", Pu et al. 2023). A neighbor
+    without that return drops out; a node with no neighbor left gets NaN."""
+    mom = (
+        closes[-1] / closes[-1 - bars] - 1
+        if len(closes) > bars
+        else np.full(closes.shape[1], np.nan)
+    )
+    w = np.where(np.isfinite(mom)[None, :], pcorr, 0.0)
+    total = np.abs(w).sum(axis=1)
+    return np.where(total > 0, (w @ np.nan_to_num(mom)) / np.where(total > 0, total, 1.0), np.nan)
+
+
 class PartialCorr(NamedTuple):
     pcorr: np.ndarray  # [N, N] partial correlations, zero diagonal; 0 = no edge
     corr: np.ndarray  # [N, N] the correlation matrix graphical lasso started from

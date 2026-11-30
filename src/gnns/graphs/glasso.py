@@ -3,6 +3,10 @@
 Graphical lasso on each window's returns gives the edges: weight |partial correlation|,
 signed value in `edge_attr`.
 
+`neighbor_momentum` adds node columns `nbr_mom_<k>`: each node's neighbors' return over
+the last k bars, weighted by partial correlation (`stats.neighbor_momentum`), so a plain
+MLP can use the graph's signal and the GNN's gain over it can be measured.
+
 `market` picks a series to regress out first. `none` (the default) needs none: partial
 correlation conditions each pair on every other node, and together they span the market.
 `universe_mean` (leave-one-out mean of the other nodes) is a variant; on small universes
@@ -14,6 +18,7 @@ The Phase 2 lead-lag builder takes its candidate leaders from the same estimate,
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 
 import numpy as np
@@ -26,6 +31,7 @@ from gnns.graphs.stats import (
     PartialCorr,
     glasso_partial_corr,
     leave_one_out_mean,
+    neighbor_momentum,
     residualize,
 )
 
@@ -79,12 +85,18 @@ class ResidualGlassoBuilder(GraphBuilder):
         alpha: float,
         market: str = "none",
         min_coverage: float = 0.9,
+        neighbor_momentum: Sequence[int] = (),
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
+        if any(not 1 <= k <= window_bars for k in neighbor_momentum):
+            raise ValueError("neighbor_momentum bars must be between 1 and window_bars")
+        if len(set(neighbor_momentum)) != len(neighbor_momentum):
+            raise ValueError("neighbor_momentum bars must not repeat")
         self.window_bars = window_bars
         self.alpha = alpha
         self.market = market
         self.min_coverage = min_coverage
+        self.neighbor_momentum = list(neighbor_momentum)
         super().__init__(inputs, axis)
 
     def lookbacks(self) -> dict[str, int | None]:
@@ -94,15 +106,16 @@ class ResidualGlassoBuilder(GraphBuilder):
     def build_at(self, t: datetime, inputs: dict[str, pl.DataFrame]) -> GraphSnapshot:
         feats = inputs["features"].sort("ticker")
         nodes = feats["ticker"].to_list()
-        feature_names = [c for c in feats.columns if c not in ("timestamp", "ticker")]
-
+        static = [c for c in feats.columns if c not in ("timestamp", "ticker")]
+        closes = price_panel(inputs["prices"], nodes)
         est = window_partial_corr(
-            t,
-            price_panel(inputs["prices"], nodes),
-            alpha=self.alpha,
-            market=self.market,
-            min_coverage=self.min_coverage,
+            t, closes, alpha=self.alpha, market=self.market, min_coverage=self.min_coverage
         )
+        # Network momentum columns; a node with no neighbor gets the column's median.
+        momentum = [neighbor_momentum(est.pcorr, closes, k) for k in self.neighbor_momentum]
+        momentum = [np.where(np.isnan(m), _median_or_zero(m), m) for m in momentum]
+        feature_names = static + [f"nbr_mom_{k}" for k in self.neighbor_momentum]
+        x = np.column_stack([feats.select(static).to_numpy(), *momentum])
 
         # Each unordered pair with a nonzero partial correlation, once.
         i, j = np.triu_indices(len(nodes), k=1)
@@ -122,7 +135,7 @@ class ResidualGlassoBuilder(GraphBuilder):
             node_type=np.zeros(n, dtype=np.int64),
             node_type_names=("equity",),
             target_mask=np.ones(n, dtype=bool),
-            x=feats.select(feature_names).to_numpy().astype(np.float32),
+            x=x.astype(np.float32),
             feature_names=np.array(feature_names, dtype=str),
             feature_owner=np.zeros(len(feature_names), dtype=np.int64),
             edge_index=edge_index,
@@ -132,3 +145,8 @@ class ResidualGlassoBuilder(GraphBuilder):
             edge_attr=edge_attr,
             edge_attr_names=np.array(["pcorr", "corr"]),
         )
+
+
+def _median_or_zero(v: np.ndarray) -> float:
+    finite = v[np.isfinite(v)]
+    return float(np.median(finite)) if len(finite) else 0.0

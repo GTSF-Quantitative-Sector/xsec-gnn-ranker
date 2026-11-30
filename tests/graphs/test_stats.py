@@ -7,6 +7,7 @@ from gnns.graphs.stats import (
     glasso_admm,
     glasso_partial_corr,
     leave_one_out_mean,
+    neighbor_momentum,
     pairwise_corr,
     residualize,
 )
@@ -63,6 +64,32 @@ def test_residualize_gaps_stay_nan_and_short_columns_are_dropped():
     resid = residualize(rets, market)
     assert np.isnan(resid[3, 0]) and np.isfinite(np.delete(resid[:, 0], 3)).all()
     assert np.isnan(resid[:, 1]).all()
+
+
+def test_neighbor_momentum_is_the_signed_pcorr_weighted_return_of_neighbors():
+    # Returns over the last 2 bars: +21%, -10%, +10%, +10%.
+    closes = np.array(
+        [[100.0, 50.0, 20.0, 10.0], [110.0, 45.0, 20.0, np.nan], [121.0, 45.0, 22.0, 11.0]]
+    )
+    pcorr = np.zeros((4, 4))
+    pcorr[0, 1] = pcorr[1, 0] = 0.5
+    pcorr[0, 2] = pcorr[2, 0] = -0.25
+    m = neighbor_momentum(pcorr, closes, 2)
+    assert m[0] == pytest.approx((0.5 * -0.10 - 0.25 * 0.10) / 0.75)
+    assert m[1] == pytest.approx(0.21)
+    assert m[2] == pytest.approx(-0.21)  # a negative link: the neighbor's rise counts as a fall
+    assert np.isnan(m[3])  # no neighbor
+
+
+def test_neighbor_momentum_drops_neighbors_without_the_return():
+    closes = np.array([[100.0, 50.0, 10.0], [110.0, 55.0, np.nan]])  # node 2 has no last bar
+    pcorr = np.zeros((3, 3))
+    pcorr[0, 1] = pcorr[1, 0] = 0.4
+    pcorr[0, 2] = pcorr[2, 0] = 0.4
+    m = neighbor_momentum(pcorr, closes, 1)
+    assert m[0] == pytest.approx(0.10)  # node 1 only
+    assert m[2] == pytest.approx(0.10)  # its own return is missing, its neighbor's is not
+    assert np.isnan(neighbor_momentum(pcorr, closes, 2)).all()  # not enough history
 
 
 def _chain(n: int, bars: int, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:

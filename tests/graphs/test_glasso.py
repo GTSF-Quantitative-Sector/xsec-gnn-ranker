@@ -7,7 +7,12 @@ import pytest
 
 from gnns.data import features
 from gnns.graphs.glasso import ResidualGlassoBuilder
-from gnns.graphs.stats import glasso_partial_corr, leave_one_out_mean, residualize
+from gnns.graphs.stats import (
+    glasso_partial_corr,
+    leave_one_out_mean,
+    neighbor_momentum,
+    residualize,
+)
 
 FEATURES_CFG = {"min_history_bars": 30, "list": [{"name": "momentum", "bars": 5}]}
 TICKERS = ("AAA", "BBB", "CCC", "DDD", "EEE")
@@ -95,8 +100,42 @@ def test_no_lookahead_truncating_the_future_changes_nothing():
         assert np.array_equal(getattr(full, name), getattr(truncated, name))
 
 
+def test_neighbor_momentum_columns_follow_the_static_features():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    s = _builder(prices, neighbor_momentum=[5, 20]).build(t)
+    assert s.feature_names.tolist() == ["momentum_5", "nbr_mom_5", "nbr_mom_20"]
+    wide = prices.pivot(on="ticker", index="timestamp", values="close").sort("timestamp")
+    closes = wide.select(TICKERS).to_numpy()[-31:]
+    est = glasso_partial_corr(closes[1:] / closes[:-1] - 1, 0.05, 0.9)
+    for col, k in ((1, 5), (2, 20)):
+        expected = neighbor_momentum(est.pcorr, closes, k)
+        linked = np.isfinite(expected)
+        assert linked.any()
+        assert s.x[linked, col] == pytest.approx(expected[linked], rel=1e-5)
+        assert (s.x[~linked, col] == np.median(expected[linked]).astype(np.float32)).all()
+    assert np.array_equal(_builder(prices).build(t).x, s.x[:, :1])  # default: no columns
+
+
+def test_neighbor_momentum_sees_no_future():
+    prices = _prices()
+    t = prices["timestamp"].unique().sort()[50]
+    full = _builder(prices, neighbor_momentum=[10]).build(t)
+    truncated = _builder(prices.filter(pl.col("timestamp") <= t), neighbor_momentum=[10]).build(t)
+    assert np.array_equal(full.x, truncated.x)
+
+
 @pytest.mark.parametrize(
-    "params", [{"market": "SPY"}, {"alpha": 0}, {"min_coverage": 1.5}, {"window_bars": 2}]
+    "params",
+    [
+        {"market": "SPY"},
+        {"alpha": 0},
+        {"min_coverage": 1.5},
+        {"window_bars": 2},
+        {"neighbor_momentum": [0]},
+        {"neighbor_momentum": [31]},
+        {"neighbor_momentum": [5, 5]},
+    ],
 )
 def test_bad_params_raise(params):
     with pytest.raises(ValueError):
