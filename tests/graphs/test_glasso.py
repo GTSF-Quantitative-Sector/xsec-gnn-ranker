@@ -8,6 +8,7 @@ import pytest
 from gnns.data import features
 from gnns.graphs.glasso import ResidualGlassoBuilder
 from gnns.graphs.stats import (
+    centrality,
     glasso_partial_corr,
     leave_one_out_mean,
     neighbor_momentum,
@@ -170,6 +171,18 @@ def test_persistence_sees_no_future():
     assert np.array_equal(full.edge_attr, truncated.edge_attr)
 
 
+def test_centrality_columns_describe_the_kept_edges():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    s = _builder(prices, centrality=["degree", "eigenvector"]).build(t)
+    assert s.feature_names.tolist() == ["momentum_5", "cent_degree", "cent_eigenvector"]
+    n = len(s.node_ids)
+    pcorr = np.zeros((n, n))
+    pcorr[s.edge_index[0], s.edge_index[1]] = s.edge_attr[:, 0]
+    assert s.x[:, 1] == pytest.approx(centrality(pcorr, "degree"), rel=1e-5)
+    assert s.x[:, 2] == pytest.approx(centrality(pcorr, "eigenvector"), rel=1e-4, abs=1e-6)
+
+
 def test_neighbor_momentum_sees_no_future():
     prices = _prices()
     t = prices["timestamp"].unique().sort()[50]
@@ -191,6 +204,8 @@ def test_neighbor_momentum_sees_no_future():
         {"persist_windows": 2, "persist_min": 0},
         {"persist_windows": 2, "persist_min": 3},
         {"persist_windows": 2, "persist_step": 0},
+        {"centrality": ["closeness"]},
+        {"centrality": ["degree", "degree"]},
     ],
 )
 def test_bad_params_raise(params):

@@ -4,6 +4,7 @@ from sklearn.covariance import graphical_lasso
 
 from gnns.graphs import stats
 from gnns.graphs.stats import (
+    centrality,
     glasso_admm,
     glasso_partial_corr,
     lead_lag_signal,
@@ -104,6 +105,18 @@ def test_lead_lag_signal_finds_the_lag_and_passes_on_the_move_since():
     assert lag[1] == 2 and signal[1] == pytest.approx(rets[-2:, 0].sum())
     assert lag[2] == 1 and signal[2] == pytest.approx(-rets[-1, 0])  # a negative lead
     assert np.isnan(signal[3]) and np.isnan(lag[3])  # no candidate leader
+
+
+def test_centrality_ranks_the_hub_of_a_star_first():
+    pcorr = np.zeros((5, 5))
+    pcorr[0, 1:] = pcorr[1:, 0] = [0.4, -0.3, 0.2, 0.1]  # node 0 links to every other node
+    pcorr[1, 2] = pcorr[2, 1] = 0.2
+    degree, strength, eigen = (centrality(pcorr, k) for k in ("degree", "strength", "eigenvector"))
+    assert degree.tolist() == pytest.approx([1.0, 0.5, 0.5, 0.25, 0.25])
+    assert strength.tolist() == pytest.approx([1.0, 0.6, 0.5, 0.2, 0.1])
+    assert eigen.argmax() == 0 and eigen.max() == pytest.approx(1.0)
+    assert (eigen >= 0).all() and eigen[1] > eigen[3] > eigen[4]
+    assert not centrality(np.zeros((3, 3)), "eigenvector").any()  # no edges: all 0
 
 
 def _chain(n: int, bars: int, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:

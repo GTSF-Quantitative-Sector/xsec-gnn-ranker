@@ -62,6 +62,31 @@ def residualize(rets: np.ndarray, market: np.ndarray) -> np.ndarray:
     return np.where(ok & (n >= 3), resid, np.nan)
 
 
+CENTRALITY = ("degree", "strength", "eigenvector")
+
+
+def centrality(pcorr: np.ndarray, kind: str) -> np.ndarray:
+    """[nodes] a node's centrality in the partial-correlation graph (weights |pcorr|).
+
+    degree: share of the other nodes it links to. strength: sum of its |pcorr|.
+    eigenvector: the leading eigenvector of |pcorr|, scaled to a maximum of 1 (all 0
+    without edges; on a disconnected graph it covers the strongest component only).
+    """
+    a = np.abs(pcorr)
+    np.fill_diagonal(a, 0.0)
+    n = len(a)
+    if kind == "degree":
+        return (a > 0).sum(axis=1) / max(n - 1, 1)
+    if kind == "strength":
+        return a.sum(axis=1)
+    if kind == "eigenvector":
+        if not a.any():
+            return np.zeros(n)
+        leading = np.abs(np.linalg.eigh(a)[1][:, -1])
+        return leading / leading.max()
+    raise ValueError(f"unknown centrality {kind!r}; valid: {list(CENTRALITY)}")
+
+
 def neighbor_momentum(pcorr: np.ndarray, closes: np.ndarray, bars: int) -> np.ndarray:
     """[nodes] each node's neighbors' return over the last `bars` bars of `closes` [bars,
     nodes], averaged with weights pcorr_ij / sum_j |pcorr_ij|, so a negatively linked

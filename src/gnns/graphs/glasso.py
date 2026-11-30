@@ -14,6 +14,9 @@ relation-aware model (`rgatv2`), as THGNN does with positive and negative correl
 the last `persist_windows` windows (`persist_step` bars apart, the current one included):
 sparse graphical lasso graphs change a lot from window to window.
 
+`centrality` adds node columns `cent_<kind>` (degree, strength, eigenvector) from the
+graph's edges (`stats.centrality`): a node's place in the network as a feature.
+
 `market` picks a series to regress out first. `none` (the default) needs none: partial
 correlation conditions each pair on every other node, and together they span the market.
 `universe_mean` (leave-one-out mean of the other nodes) is a variant; on small universes
@@ -35,7 +38,9 @@ from gnns.data.snapshot import GraphSnapshot, add_reverse_edges
 from gnns.graphs.base import GraphBuilder
 from gnns.graphs.cache import cached_precision
 from gnns.graphs.stats import (
+    CENTRALITY,
     PartialCorr,
+    centrality,
     glasso_partial_corr,
     leave_one_out_mean,
     neighbor_momentum,
@@ -97,6 +102,7 @@ class ResidualGlassoBuilder(GraphBuilder):
         persist_windows: int = 1,
         persist_min: int = 1,
         persist_step: int = 5,
+        centrality: Sequence[str] = (),
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
         if any(not 1 <= k <= window_bars for k in neighbor_momentum):
@@ -105,6 +111,11 @@ class ResidualGlassoBuilder(GraphBuilder):
             raise ValueError("neighbor_momentum bars must not repeat")
         if not 1 <= persist_min <= persist_windows or persist_step < 1:
             raise ValueError("need 1 <= persist_min <= persist_windows and persist_step >= 1")
+        if unknown := sorted(set(centrality) - set(CENTRALITY)):
+            raise ValueError(f"unknown centrality {unknown}; valid: {list(CENTRALITY)}")
+        if len(set(centrality)) != len(centrality):
+            raise ValueError("centrality kinds must not repeat")
+        self.centrality = list(centrality)
         self.window_bars = window_bars
         self.alpha = alpha
         self.market = market
@@ -138,8 +149,13 @@ class ResidualGlassoBuilder(GraphBuilder):
         # Network momentum columns; a node with no neighbor gets the column's median.
         momentum = [neighbor_momentum(pcorr, closes, k) for k in self.neighbor_momentum]
         momentum = [np.where(np.isnan(m), _median_or_zero(m), m) for m in momentum]
-        feature_names = static + [f"nbr_mom_{k}" for k in self.neighbor_momentum]
-        x = np.column_stack([feats.select(static).to_numpy(), *momentum])
+        centralities = [centrality(pcorr, kind) for kind in self.centrality]
+        feature_names = (
+            static
+            + [f"nbr_mom_{k}" for k in self.neighbor_momentum]
+            + [f"cent_{kind}" for kind in self.centrality]
+        )
+        x = np.column_stack([feats.select(static).to_numpy(), *momentum, *centralities])
 
         # Each unordered pair with a nonzero partial correlation, once.
         i, j = np.triu_indices(len(nodes), k=1)
