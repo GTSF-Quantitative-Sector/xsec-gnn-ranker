@@ -69,7 +69,7 @@ correlation builder that exercises the pipeline end to end.
 - `peer_deviation`: columns `peer_dev_<k>`, the node's own k-bar return minus
   `neighbor_momentum`'s weighted neighbor return (same weights, same median fill). It
   exists because GATv2 cannot subtract: its output is a non-negative weighted average of
-  a node and its neighbors. On 96 large caps (local Yahoo data, `docs/graphs/glasso_corr.md`)
+  a node and its neighbors. On 96 large caps (Yahoo data, `docs/experiments/stock_check.md`)
   the 1-day version had a rank IC of -0.016 (t -3.65) with no training, against -0.008
   for the own return alone and for random neighbors.
 - `centrality` (`stats.centrality`): columns `cent_degree`, `cent_strength`,
@@ -126,7 +126,7 @@ correlation builder that exercises the pipeline end to end.
   entries are below 0.01 at those alphas. Tune `alpha` on the stock universe; 60 bars of
   pure noise on 200 names still gives 2,100 edges at 0.2, so it will need to be larger there.
 - Speed: 818 snapshots on 11 nodes build in about 12 seconds. Synthetic stock-like returns
-  (2 threads, idle priority on a shared machine, so wall times are inflated): 0.1 s per
+  (2 threads; wall times are upper bounds): 0.1 s per
   solve at 100 names, 1 to 4 s at 250, and at 500 names with 60 returns 9 to 19 s where
   coordinate descent converged and 19 to 75 s by ADMM (before over-relaxation, which
   cuts its iterations by about 40%); 4 to 17 s with ADMM first at alpha 0.2 to 0.6, where

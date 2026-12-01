@@ -1,5 +1,5 @@
 # Stock check (docs/experiments/stock_check.md): glasso_corr on the 96 large US stocks in
-# tickers.csv, daily bars from Yahoo (fetch_yahoo.py), not Massive. Today's large caps, so
+# tickers.csv, daily bars from Yahoo (fetch_yahoo.py), not Massive. Current large caps, so
 # survivorship-biased: an early read before the point-in-time S&P 500 (#1). Settings are
 # the S&P 500 draft's, fixed before any stock data was seen. Used by train.py,
 # graph_diag.py and factor_study.py; not a team construction (`gnns train` does not see it).

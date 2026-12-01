@@ -71,25 +71,25 @@ sweep combinations with the same estimate settings and `lead_lag` reuse them.
   planted data partial correlation alone did as well at 50 names and better than a
   leave-one-out mean on small universes (`src/gnns/graphs/CLAUDE.md`). That test has one
   market factor with equal betas; a stock-like synthetic recheck with unequal betas and 11
-  sector factors agreed (`src/gnns/graphs/CLAUDE.md`), and the stock sweep decides. A true market series (SPY through
-  `load_sources`) is not implemented.
+  sector factors agreed (`src/gnns/graphs/CLAUDE.md`), and the stock sweep decides. A
+  true market series (SPY through `load_sources`) is not implemented.
 - 818 snapshots on 11 nodes take about 12 seconds. At S&P 500 size one solve took 9 to 75
-  seconds on synthetic returns (shared machine, idle priority), so the first build of each
-  estimate setting takes hours there; the cache makes later ones fast. Timings:
-  `src/gnns/graphs/CLAUDE.md`.
+  seconds on synthetic returns (2 threads; wall times are upper bounds), so the first
+  build of each estimate setting takes hours there; the cache makes later ones fast.
+  Timings: `src/gnns/graphs/CLAUDE.md`.
 
 ## Status
 
-Phase 1 builder, run on sector ETFs and, locally, on 96 large US stocks (last section).
-Tuning (`window_bars`, `alpha`, `market`) and the held-out score wait for the
+Phase 1 builder, run on sector ETFs and on 96 large US stocks (a preliminary check, last
+section). Tuning (`window_bars`, `alpha`, `market`) and the held-out score wait for the
 point-in-time stock universe (#1).
 
 Some ETF runs below used code that was not committed yet (their MLflow `git_sha` ends in
-`-dirty`: the 2026-11-10, network momentum and signed-edge runs). Rerun on the final code
-with seeds 0 to 4, the default gives `gatv2` -0.005 and `mlp` -0.007 test IC, against
+`-dirty`: the first table's, network momentum and signed-edge runs). Rerun on the final
+code with seeds 0 to 4, the default gives `gatv2` -0.005 and `mlp` -0.007 test IC, against
 -0.004 and -0.007 in the first table.
 
-Sector-ETF runs, 2026-11-10: search folds only, 3 seeds each, default config unless named.
+Sector-ETF runs: search folds only, 3 seeds each, default config unless named.
 Means over seeds; lift is the model's test IC minus its matched MLP's on the same run, with
 its standard deviation across seeds.
 
@@ -105,7 +105,7 @@ MLP alone is no better. `universe_mean` has the highest validation IC, but by le
 spread across seeds, and it lost on planted data, so the default stays `none` until the
 stock universe can decide. As expected on 11 names; the builder works end to end.
 
-Network momentum, sector ETFs, 2026-11-29: the default config with and without
+Network momentum, sector ETFs: the default config with and without
 `neighbor_momentum: [5, 20, 60]` (columns listed in `extra_model_features`), same folds,
 seeds 0 to 2, code at the commit that added it. Change = with minus without, paired by seed.
 
@@ -121,7 +121,7 @@ GATv2's validation IC), which did not carry over to the test years. GATv2's defa
 here (-0.011) differs from the table above (-0.004, on older `main`) by less than its seed
 spread. The S&P 500, with about 25 neighbors per name, is the real test.
 
-Signed edges, sector ETFs, 2026-11-29: same folds and seeds 0 to 2, against the default
+Signed edges, sector ETFs: same folds and seeds 0 to 2, against the default
 `gatv2` runs above. The `mlp` baseline is identical in all three (test IC -0.007).
 
 | Setting | Val IC | Test IC | Minus default `gatv2`, test IC |
@@ -135,7 +135,7 @@ validation IC is below the default's, so a sweep, which selects on validation, w
 pick it. With `market: none` only about 5% of ETF edges are negative, so the split mostly
 adds the node's own transform. Worth a sweep on the S&P 500, where both signs are common.
 
-Persistent edges, sector ETFs, 2026-11-30. Edges are already fairly stable here: 94% of a
+Persistent edges, sector ETFs. Edges are already fairly stable here: 94% of a
 snapshot's edges were in the one before, 89% in all of the last three, and an edge's run
 lasts a median of 4 snapshots. So the test asks for more: an edge must be in 3 windows 20
 bars apart (`persist_windows: 3`, `persist_min: 3`, `persist_step: 20`), which keeps 77% of
@@ -153,7 +153,7 @@ ETFs persistence stops the graph from hurting rather than making it help. The se
 the same data, so the consistency across them is not significance. Include it in the S&P
 500 grid.
 
-Centrality, sector ETFs, 2026-11-30: the default config with `centrality` columns listed in
+Centrality, sector ETFs: the default config with `centrality` columns listed in
 `extra_model_features`, against the default runs above (same folds, seeds 0 to 2).
 
 | Columns | Test IC, `mlp` | Test IC, `gatv2` |
@@ -180,12 +180,13 @@ beta leaves +0.025 (t 1.8), two thirds of its IC. XLE has a beta of 1.05 but sit
 edge of the graph, next to XLU (beta 0.50). So beta alone is not enough of a control; the
 S&P 500 test needs a sector control (a sector-neutral IC) as well.
 
-### Stock check (local, preliminary), 2026-12-01
+### Stock check (preliminary)
 
 96 large US stocks, 7 to 9 per GICS sector, daily bars 2010 to mid-2026 from Yahoo's public
 chart endpoint (dividend-adjusted like Massive's; `scripts/stock_check/` rebuilds the data
-and reruns everything, `docs/experiments/stock_check.md` has the details). They are today's
-large caps, so the list has survivorship bias: an early read, not the project's result.
+and reruns everything, `docs/experiments/stock_check.md` has the details). They are
+current large caps, so the list has survivorship bias: an early read, not the project's
+result.
 Settings were fixed before any stock data was seen (the S&P 500 draft's window 120,
 alpha 0.35, `market: none`); `eval.quantiles` 10 and `backtest.top_k` 10. Search folds
 only: 454 weekly test dates, 2014 to 2023.

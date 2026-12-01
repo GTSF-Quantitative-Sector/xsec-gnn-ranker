@@ -358,7 +358,7 @@ backtest; the `backtest.cost_bps` tag lists the current levels.
 
 A first look at both correlation-track constructions on 96 large US stocks, before the
 point-in-time S&P 500 universe exists. Its prices come from Yahoo's free chart endpoint,
-not Massive, and the list is today's large caps (survivorship-biased), so it is an early
+not Massive, and the list is current large caps (survivorship-biased), so it is an early
 read, not a result. Results and the settings of every run: `docs/experiments/stock_check.md`.
 
     python scripts/stock_check/fetch_yahoo.py           # prices into data/largecap99/1d

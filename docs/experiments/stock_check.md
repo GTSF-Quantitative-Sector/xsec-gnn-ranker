@@ -1,7 +1,7 @@
 # Stock check: both phases on 96 large US stocks (preliminary)
 
-2026-12-01. An early read on stocks before the point-in-time S&P 500 universe (#1, #25)
-exists. Code and settings: `scripts/stock_check/`. Summaries in
+An early read on stocks before the point-in-time S&P 500 universe (#1, #25) exists. Code
+and settings: `scripts/stock_check/`. Summaries in
 `docs/graphs/glasso_corr.md` and `docs/graphs/lead_lag.md` ("Stock check").
 
 ## Setup
@@ -15,7 +15,7 @@ exists. Code and settings: `scripts/stock_check/`. Summaries in
   dividend factor `store.adjust` applies to Massive's bars. Every stock has all 4,147
   bars; the 22 one-day moves over 25% are real events (March 2020 in energy, Netflix
   earnings).
-- **Survivorship bias:** these are today's large caps, so the list knows which names
+- **Survivorship bias:** these are current large caps, so the list knows which names
   survived and grew. That inflates absolute returns and any backtest. Graph and no-graph
   models see the same names, so lifts are less affected, but this is not the project's
   result.
@@ -53,8 +53,8 @@ below used, besides `cfg.eval.quantiles=10 cfg.backtest.top_k=10`:
 | `i_peer_top10` | glasso | `i_peer`'s, `cfg.train.loss=listmle_top10` |
 | `i_peer_res` | glasso | `i_peer`'s, `model.name=rgatv2 model.relations=1` |
 
-A glasso run takes about 4 minutes and a lead-lag run about 16 on a shared machine (2
-threads); all solves are cached after the first build.
+A glasso run takes about 4 minutes and a lead-lag run about 16 with 2 CPU threads; all
+solves are cached after the first build.
 
 ## The graph on real stocks
 
