@@ -82,6 +82,11 @@ PostgreSQL interface with `psycopg2` (in `environment.yml`; after pulling, run
    `gnns build-universe` and `gnns build-data` only read these files and never connect to
    WRDS.
 
+   Every connection attempt sends a Duo push. If it isn't approved within the 2-minute
+   wait, the login fails with `timeout expired` or `PAM authentication failed`, and Duo
+   locks the account after several unanswered pushes in a row. So don't rerun the command
+   in a loop: check your phone, then try once more.
+
 ### CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs `ruff check`, `ruff format --check`,
