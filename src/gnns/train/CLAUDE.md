@@ -53,11 +53,23 @@ loop. This layer reads machine settings.
   one `t`), as a PyG `Data` with `x`, `edge_index`, `edge_weight`, `edge_attr`, `y`,
   `label_mask`, plus `node_ids` and `timestamp`. `label_mask` = ranked (`target_mask`) and
   has a label. Batch with `torch_geometric.loader.DataLoader`; graphs stay disjoint.
+- Each sample also carries the snapshot's `edge_type` (one relation per edge), which only
+  relation-aware models read: `rgatv2` runs a GATv2 attention per relation over that
+  relation's edges and sums them with a linear transform of the node itself (R-GCN-style),
+  so self loops are counted once. It raises on an edge type >= its `relations`. Planted
+  test: labels from positive neighbors minus negative ones, all edges weighted 1;
+  `rgatv2` learns it and beats `gatv2`, which sees only the weights.
 - Model node columns = the construction's `features.list` columns plus builder-added
   columns listed in its graph file's `extra_model_features` (default `[]`); edge columns
   only those in `model_edge_attrs` (default `[]`).
 - `y` is the raw forward return (`gnns.data.labels`); losses that need ranks rank inside
   the loss.
+- Losses (`losses.py`): `listmle` (default); `listmle_top10`, top-k ListMLE with k = 10
+  (Xia, Liu and Li 2009: only the true top 10's order counts, the rest only as names to
+  beat), aimed at the long-only top-k portfolio; `ic`, minus the Pearson correlation of
+  the scores with the ranks of y per snapshot, aimed at rank IC (snapshots with fewer
+  than 3 labelled nodes are skipped). On 96 large caps (`docs/experiments/stock_check.md`)
+  both moved the `mlp` from about -0.010 to +0.012 to +0.015 test IC, on 2 seeds.
 - Nodes without a label stay in the graph (they still pass messages) and are excluded
   from the loss and IC via `label_mask`: whether a label exists depends on bars after `t`.
 - Normalizes those features cross-sectionally at each `t`, per node type, using one
@@ -70,3 +82,37 @@ loop. This layer reads machine settings.
 - Single-node types and values shared by every node at `t` can't be normalized
   cross-sectionally (rank makes them 0). The builder scales them itself, as time-series
   scaling from data known by `t`, and marks them `feature_prescaled`.
+
+## Sequence models (`lstm`, `leadlag`)
+
+- Model columns are the static features, then `channels x seq_bars` sequence columns,
+  channel by channel, newest bar first (the `lead_lag` builder's `<channel>_<k>`). The
+  model spec repeats `seq_bars` and the channel count; the builder's `check_config`
+  checks them. One LSTM reads every node's bars; one hidden layer scores its last state,
+  the static features and, for `leadlag`, the leader message. `lstm` is `leadlag` without
+  the message: the matched baseline for lead-lag lift.
+- `leadlag` (Phase 2), lag d = 1 .. `lags`: the follower trails the leader by d bars.
+  Score of (candidate, d): cosine similarity of the follower's state now and the
+  candidate's state d bars before `t`, in one learned projection, times a learned
+  sharpness (starts at 5), plus a learned per-lag bias and a learned term on the edge
+  columns (starts at zero). Softmax over all of a follower's pairs, keep the `top_k`, no
+  rescaling: rescaled weights sum to 1 whatever the scores, so lowering every kept pair
+  together changes nothing and poor picks can stay kept. Value: the candidate's bars
+  `k = 0 .. d-1` summed, the move the follower has not made yet. `leaders(data)` returns
+  the kept pairs for analysis.
+- These choices come from the planted test (`tests/train/test_planted_lead_lag.py`, best
+  possible IC 0.51):
+  - Value taken at the key's own lag (the matched bar, which the follower has already
+    repeated): IC 0.21, the right pair 24% of the time.
+  - With a weight of 1 on the true leader's edge and 0 on the others, a hint the model
+    only has to learn to trust: rescaled top-k weights and a randomly signed prior found
+    the true leader 2% of the time. Unrescaled weights and a prior starting at zero: still
+    0%, because a plain distance between states starts with nearly equal weights (about
+    0.12 on each of 9 pairs) and the hint never took hold.
+  - Cosine similarity with a learned sharpness: IC 0.33 and the right pair 85% of the
+    time (plain distance: 0.31 and 70%); with the hint, 0.42 and 100%.
+  - Across torch seeds 0 to 4: IC 0.30 to 0.34 and the right pair 76 to 85% of the time.
+    With the hint, IC 0.42 to 0.46 and the right leader always, but in 3 of 5 seeds at
+    lags 1 and 3 together instead of lag 2: with `top_k` > 1 a lag can be split between
+    its neighbors, so read `leaders()` lags as approximate (or use `top_k: 1`) when
+    analysing which lags a trained model uses.

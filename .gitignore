@@ -4,6 +4,7 @@ config/machine.yaml
 /data/
 /mlruns/
 /mlflow.db
+/.cache/
 .vscode/
 __pycache__/
 .pytest_cache/

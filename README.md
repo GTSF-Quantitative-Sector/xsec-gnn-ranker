@@ -178,6 +178,8 @@ Available constructions:
 | :-- | :-- | :-- |
 | `sector_etf_corr` | 11 sector ETFs, edges = rolling return correlation; exercises the pipeline | [docs/graphs/sector_etf_corr.md](docs/graphs/sector_etf_corr.md) |
 | `macro_sensitivity` | sector ETFs + 5 macro nodes (rates, credit, VIX, oil, gold), edges = rolling ridge betas; its macro dataset is built by `gnns build-data` while selected | [docs/graphs/macro_sensitivity.md](docs/graphs/macro_sensitivity.md) |
+| `glasso_corr` | 11 sector ETFs, sparse edges = graphical lasso partial correlations of daily returns, weighted by magnitude | [docs/graphs/glasso_corr.md](docs/graphs/glasso_corr.md) |
+| `lead_lag` | 11 sector ETFs; each node's strongest partial correlations are candidate leaders, and the `leadlag` model picks leaders and lags from their recent bars | [docs/graphs/lead_lag.md](docs/graphs/lead_lag.md) |
 
 1. The team default construction is `graph: <name>` in `config/config.yaml`. To try another
    one locally, put `graph: <name>` in `config/machine.yaml` (see Setup). Everything
@@ -200,7 +202,9 @@ Available constructions:
    snapshot (and one rebalance) every 5 bars, ≈ weekly on daily data.
 
 3. Run `gnns build-graphs`. It builds every snapshot in memory and prints a summary
-   (count, date range, node and edge counts); nothing is written to disk.
+   (count, date range, node and edge counts). The one thing written to disk is the cache
+   of graphical lasso solves (`.cache/glasso/`, used by `glasso_corr` and `lead_lag`):
+   exact, since it is keyed by each solve's input, and safe to delete at any time.
 
 `min_history_bars` must cover the builder's price window (e.g. `window_bars`); the command
 stops with an error otherwise. A builder can also reject settings it can't work with; that
@@ -214,14 +218,19 @@ If every date is dropped it stops with an error.
 
 Needs the construction's universe and the `benchmarks` universe built (`gnns build-data`).
 
-1. In the construction's graph file, set the `model` (`gatv2`, `graphsage` or `mlp`) and
+1. In the construction's graph file, set the `model` (`gatv2`, `rgatv2` for graphs with
+   several edge types, `graphsage` or `mlp`) and
    its matched no-graph `baseline` (normally `mlp`), plus `extra_model_features` and
-   `model_edge_attrs` if a builder adds columns the model should see.
+   `model_edge_attrs` if a builder adds columns the model should see. `lead_lag` uses
+   `leadlag` with the baseline `lstm`, which read each node's recent bars; its doc lists
+   the extra settings they need.
 2. Shared settings in `config/config.yaml`: `train` (loss, learning rate, batch size,
    epochs, early-stopping patience, seed), `eval` (quantiles, permutation repeats,
    rolling-IC window), `backtest` (see "Backtest") and `normalize`. `train` holds the
    defaults for both models; either model can override any of them except `seed` under
-   its own `train:` in the graph file:
+   its own `train:` in the graph file. `train.loss` is `listmle` (the default),
+   `listmle_top10` (only the order of each snapshot's 10 best returns counts, for a
+   long-only top 10) or `ic` (minus the correlation of the scores with ranked returns):
 
        model:
          name: gatv2
@@ -344,3 +353,20 @@ forward return stops the backtest with an error.
 
 If you shrink `cost_bps`, metrics for levels you removed stay on the run from the earlier
 backtest; the `backtest.cost_bps` tag lists the current levels.
+
+### Stock check (preliminary, outside the pipeline)
+
+A first look at both correlation-track constructions on 96 large US stocks, before the
+point-in-time S&P 500 universe exists. Its prices come from Yahoo's free chart endpoint,
+not Massive, and the list is current large caps (survivorship-biased), so it is an early
+read, not a result. Results and the settings of every run: `docs/experiments/stock_check.md`.
+
+    python scripts/stock_check/fetch_yahoo.py           # prices into data/largecap99/1d
+    python scripts/stock_check/graph_diag.py            # the graph's structure
+    python scripts/stock_check/factor_study.py          # peer-relative reversal, no training
+    python scripts/stock_check/train.py glasso_largecap99 0 --label s_glasso --runs-log runs.log cfg.eval.quantiles=10 cfg.backtest.top_k=10
+    python scripts/stock_check/analyze.py runs.log s_glasso:model-s_glasso:baseline
+
+`train.py` trains one run from a graph file in `scripts/stock_check/` (with overrides as in
+a sweep grid; `cfg.` prefixes a `config/config.yaml` path) and logs it to MLflow like
+`gnns train`; `analyze.py` compares runs from their saved predictions.

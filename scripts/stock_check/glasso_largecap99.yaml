@@ -1,0 +1,49 @@
+# Stock check (docs/experiments/stock_check.md): glasso_corr on the 96 large US stocks in
+# tickers.csv, daily bars from Yahoo (fetch_yahoo.py), not Massive. Current large caps, so
+# survivorship-biased: an early read before the point-in-time S&P 500 (#1). Settings are
+# the S&P 500 draft's, fixed before any stock data was seen. Used by train.py,
+# graph_diag.py and factor_study.py; not a team construction (`gnns train` does not see it).
+
+# --- 1. CONSTRUCTION, FIXED ---
+builder: residual_glasso
+universe: largecap99
+
+# --- 2. SHARED DATA SIDE ---
+params:
+  window_bars: 120
+  alpha: 0.35
+  market: none
+  min_coverage: 0.9
+  neighbor_momentum: []
+  signed_edges: false
+  persist_windows: 1
+  persist_min: 1
+  persist_step: 5
+  centrality: []
+  random_edges: false
+  peer_deviation: []
+features:
+  min_history_bars: 120
+  list:
+    - {name: momentum, bars: 20}
+    - {name: momentum, bars: 60}
+    - {name: volatility, bars: 20}
+extra_model_features: []
+
+# --- 3. GNN ---
+model:
+  name: gatv2
+  hidden: 32
+  layers: 2
+  heads: 2
+  dropout: 0.1
+  train: {}
+model_edge_attrs: []
+
+# --- 4. BASELINE ---
+baseline:
+  name: mlp
+  hidden: 32
+  layers: 2
+  dropout: 0.1
+  train: {}
