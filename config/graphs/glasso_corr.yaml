@@ -22,6 +22,9 @@ params:
                             # them in extra_model_features to feed the models
   random_edges: false       # true: the control run. Each date's edges rewired at random with
                             # the same degrees and edge values; graph lift must beat it
+  peer_deviation: []        # e.g. [1, 5]: a column peer_dev_<k> per entry, the node's own
+                            # k-bar return minus its neighbors' (each k <= window_bars); list
+                            # them in extra_model_features to feed the models
 features:                   # this construction's equity node features
   min_history_bars: 60      # bar-axis positions before t; >= every window here
                             # (derived: gnns sweep raises it to the grid's longest window)

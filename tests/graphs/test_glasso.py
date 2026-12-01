@@ -218,6 +218,28 @@ def test_centrality_sees_no_future():
     assert np.array_equal(full.x, truncated.x)
 
 
+def test_peer_deviation_is_own_return_minus_the_neighbors():
+    prices = _prices()
+    t = prices["timestamp"].sort()[-1]
+    s = _builder(prices, neighbor_momentum=[5], peer_deviation=[1, 5]).build(t)
+    assert s.feature_names.tolist() == ["momentum_5", "nbr_mom_5", "peer_dev_1", "peer_dev_5"]
+    wide = prices.pivot(on="ticker", index="timestamp", values="close").sort("timestamp")
+    closes = wide.select(TICKERS).to_numpy()[-31:]
+    est = glasso_partial_corr(closes[1:] / closes[:-1] - 1, 0.05, 0.9)
+    for col, k in ((2, 1), (3, 5)):
+        expected = closes[-1] / closes[-1 - k] - 1 - neighbor_momentum(est.pcorr, closes, k)
+        linked = np.isfinite(expected)
+        assert linked.any()
+        assert s.x[linked, col] == pytest.approx(expected[linked], rel=1e-4, abs=1e-7)
+    # For linked nodes the 5-bar one is the static momentum_5 minus nbr_mom_5.
+    linked = np.isfinite(neighbor_momentum(est.pcorr, closes, 5))
+    assert s.x[linked, 3] == pytest.approx(s.x[linked, 0] - s.x[linked, 1], abs=1e-6)
+    truncated = _builder(
+        prices.filter(pl.col("timestamp") <= t), neighbor_momentum=[5], peer_deviation=[1, 5]
+    ).build(t)
+    assert np.array_equal(s.x, truncated.x)
+
+
 def test_neighbor_momentum_sees_no_future():
     prices = _prices()
     t = prices["timestamp"].unique().sort()[50]
@@ -236,6 +258,9 @@ def test_neighbor_momentum_sees_no_future():
         {"neighbor_momentum": [0]},
         {"neighbor_momentum": [31]},
         {"neighbor_momentum": [5, 5]},
+        {"peer_deviation": [0]},
+        {"peer_deviation": [31]},
+        {"peer_deviation": [1, 1]},
         {"persist_windows": 2, "persist_min": 0},
         {"persist_windows": 2, "persist_min": 3},
         {"persist_windows": 2, "persist_step": 0},

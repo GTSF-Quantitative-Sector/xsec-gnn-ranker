@@ -17,6 +17,12 @@ sparse graphical lasso graphs change a lot from window to window.
 `centrality` adds node columns `cent_<kind>` (degree, strength, eigenvector) from the
 graph's edges (`stats.centrality`): a node's place in the network as a feature.
 
+`peer_deviation` adds node columns `peer_dev_<k>`: the node's own k-bar return minus its
+neighbors' (the `nbr_mom_<k>` weighting), so its graph peers serve as the benchmark a
+return is measured against. A stock's return relative to its most correlated peers tends
+to reverse (Chen, Chen, Chen and Li 2019), and a GATv2 layer, a weighted average of a node
+and its neighbors, cannot form that difference itself.
+
 `random_edges` is the control for all of the above: each date's edges are rewired at random,
 keeping every node's degree and the set of edge values (`stats.rewire_edges`). A model that
 does as well on it gains nothing from which names are linked.
@@ -110,12 +116,18 @@ class ResidualGlassoBuilder(GraphBuilder):
         persist_step: int = 5,
         centrality: Sequence[str] = (),
         random_edges: bool = False,
+        peer_deviation: Sequence[int] = (),
     ) -> None:
         check_params(window_bars, alpha, market, min_coverage)
-        if any(not 1 <= k <= window_bars for k in neighbor_momentum):
-            raise ValueError("neighbor_momentum bars must be between 1 and window_bars")
-        if len(set(neighbor_momentum)) != len(neighbor_momentum):
-            raise ValueError("neighbor_momentum bars must not repeat")
+        for name, ks in (
+            ("neighbor_momentum", neighbor_momentum),
+            ("peer_deviation", peer_deviation),
+        ):
+            if any(not 1 <= k <= window_bars for k in ks):
+                raise ValueError(f"{name} bars must be between 1 and window_bars")
+            if len(set(ks)) != len(ks):
+                raise ValueError(f"{name} bars must not repeat")
+        self.peer_deviation = list(peer_deviation)
         if not 1 <= persist_min <= persist_windows or persist_step < 1:
             raise ValueError("need 1 <= persist_min <= persist_windows and persist_step >= 1")
         if unknown := sorted(set(centrality) - set(CENTRALITY)):
@@ -169,13 +181,21 @@ class ResidualGlassoBuilder(GraphBuilder):
         # Network momentum columns; a node with no neighbor gets the column's median.
         momentum = [neighbor_momentum(pcorr, closes, k) for k in self.neighbor_momentum]
         momentum = [np.where(np.isnan(m), _median_or_zero(m), m) for m in momentum]
+        # Peer-relative return: the node's own k-bar return minus its neighbors'
+        # (pcorr-weighted, as network momentum); a node without one gets the column's median.
+        deviation = [
+            closes[-1] / closes[-1 - k] - 1 - neighbor_momentum(pcorr, closes, k)
+            for k in self.peer_deviation
+        ]
+        deviation = [np.where(np.isnan(d), _median_or_zero(d), d) for d in deviation]
         centralities = [centrality(pcorr, kind, est.used) for kind in self.centrality]
         feature_names = (
             static
             + [f"nbr_mom_{k}" for k in self.neighbor_momentum]
+            + [f"peer_dev_{k}" for k in self.peer_deviation]
             + [f"cent_{kind}" for kind in self.centrality]
         )
-        x = np.column_stack([feats.select(static).to_numpy(), *momentum, *centralities])
+        x = np.column_stack([feats.select(static).to_numpy(), *momentum, *deviation, *centralities])
 
         pc = pc.astype(np.float32)
         # signed_edges: positive and negative partial correlations as two relations.
