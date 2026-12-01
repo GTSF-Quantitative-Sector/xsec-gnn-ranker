@@ -77,8 +77,8 @@ PostgreSQL interface with `psycopg2` (in `environment.yml`; after pulling, run
 
    This writes `<data_root>/wrds/<extract>/` (Datastream's S&P 500 lists, ticker, CUSIP and
    name history; CRSP's security history of every share class of those companies,
-   distributions, delistings, and daily prices, returns and market caps, from `data.start`
-   on). Run it again to refresh: Datastream updates monthly, CRSP annually.
+   distributions, delistings, and daily prices, returns and market caps, from the warm-up
+   before `data.start` on; see "Build price datasets" below). Run it again to refresh: Datastream updates monthly, CRSP annually.
    `gnns build-universe` and `gnns build-data` only read these files and never connect to
    WRDS.
 
@@ -188,10 +188,19 @@ stage does, edit config, not code.
            - sector_etfs
            - benchmarks
          bar: 1d            # shared by every universe; only 1d is supported so far
-         start: 2009-01-01  # the year before 2010 is warm-up for feature lookbacks
+         start: 2010-01-01  # first evaluated date (first snapshot)
          end: 2025-12-31    # inclusive; at most CRSP's last date while sp500 is built
 
 3. Run `gnns build-data` (for `sp500`, after `gnns build-universe`).
+
+Every dataset starts a **warm-up** before `data.start`, so features and adv windows are
+complete on the first evaluated date. The warm-up is the longest lookback any
+construction or universe needs: the largest `features.min_history_bars` across
+`config/graphs/*.yaml`, and the sp500 `adv_windows`. Today that is 252 bars, so the data
+starts on 2008-12-19 (1.5 calendar days per bar, to cover weekends and holidays).
+Snapshots and folds start at `data.start`. If you raise a graph's `min_history_bars`
+beyond the warm-up, `gnns build-graphs` says so: rerun `gnns fetch-wrds`,
+`gnns build-universe` and `gnns build-data`.
 
 This writes `<data_root>/<universe>/<bar>/prices.parquet` and `manifest.json` for each
 universe (schema in [docs/CONTRACTS.md](docs/CONTRACTS.md)). Prices are adjusted for splits

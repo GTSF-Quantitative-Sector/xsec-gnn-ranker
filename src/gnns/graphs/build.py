@@ -1,6 +1,7 @@
 """Build the configured graph's snapshots in memory: load -> features -> build each t."""
 
 import logging
+from datetime import date
 from typing import NamedTuple
 
 import polars as pl
@@ -71,7 +72,8 @@ def build_snapshots(cfg: dict) -> Snapshots:
         )
 
     eligible = set(feats["timestamp"])
-    built = [builder.build(t) for t in axis.gather_every(cfg["horizon_bars"]) if t in eligible]
+    grid = _snapshot_grid(axis, cfg["data"].get("start"), min_history)
+    built = [builder.build(t) for t in grid.gather_every(cfg["horizon_bars"]) if t in eligible]
     snapshots = [s for s in built if s.target_mask.any()]
     if dropped := [s.timestamp for s in built if not s.target_mask.any()]:
         log.info(
@@ -88,3 +90,24 @@ def build_snapshots(cfg: dict) -> Snapshots:
             "and history"
         )
     return Snapshots(snapshots, manifests, prices)
+
+
+def _snapshot_grid(axis: pl.Series, start: date | None, min_history: int) -> pl.Series:
+    """The bars snapshots may fall on: from the first bar on or after `data.start`, so the
+    `horizon_bars` grid is counted from there and the bars before it are warm-up only.
+    Raises if fewer than `min_history` bars precede it (the data was built for a shorter
+    warm-up). Without a `start` (old configs, tests), every bar."""
+    if start is None:
+        return axis
+    before = axis.filter(axis.dt.date() < start)
+    if before.len() < min_history:
+        raise ValueError(
+            f"graph features.min_history_bars={min_history} needs that many bars before "
+            f"data.start {start}; the built data has {before.len()}. Rebuild with gnns "
+            "build-universe / gnns build-data: they start a warm-up before data.start as long "
+            "as the longest min_history_bars across config/graphs/*.yaml"
+        )
+    grid = axis.filter(axis.dt.date() >= start)
+    if grid.is_empty():
+        raise ValueError(f"data.start {start} is after the last bar {axis[-1]}")
+    return grid

@@ -25,6 +25,10 @@ writes; `build()` writes every universe and source only after all of them valida
 - Sources: Datastream for membership and identifiers; CRSP for PERMNO links, every
   adjustment factor, delisting returns and market cap; Massive for the bars only (raw,
   `adjusted=false`). The data ends at CRSP's last date (#24 extends it).
+- Date range: `data.start` is the first evaluated date. Every build and the WRDS fetch
+  start a warm-up earlier (`window.py`: the longest `min_history_bars` across the graph
+  files and the longest adv window, at 1.5 calendar days per bar). The warm-up is
+  derived, never configured.
 - `universe.py` (`gnns build-universe`): `fetch_bars` (network) then `assemble` (pure,
   fixtures). Steps: identifier table (`security_master.py`, in memory, never stored) ->
   one Massive symbol per session (`assign_symbols`: continuity decides ticker handovers) ->

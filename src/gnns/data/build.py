@@ -21,7 +21,7 @@ from pathlib import Path
 import polars as pl
 
 from gnns.config import CONFIG_DIR, ROOT, git_sha
-from gnns.data import adjustment, macro, massive, store, universe, universes
+from gnns.data import adjustment, macro, massive, store, universe, universes, window
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +34,8 @@ Pending = list[tuple[Path, pl.DataFrame, dict, str]]  # (dest, data, manifest, f
 
 def build(cfg: dict) -> list[Path]:
     """Build every universe's prices in `data.universes` on the shared bar size and date
-    range, plus the selected graph's buildable sources (`buildable_sources`).
+    range (a warm-up before `data.start`, to `data.end`), plus the selected graph's
+    buildable sources (`buildable_sources`).
 
     Everything is fetched and validated before anything is written, so a failure in one
     dataset leaves every existing dataset untouched.
@@ -103,9 +104,19 @@ def build_universe(cfg: dict) -> list[Path]:
 
 
 def _window(cfg: dict) -> tuple[str, date, date]:
-    bar, start, end = cfg["data"]["bar"], cfg["data"]["start"], cfg["data"]["end"]
+    """(bar, first build date, data.end): datasets start a warm-up before `data.start`
+    (`gnns.data.window`)."""
+    bar, end = cfg["data"]["bar"], cfg["data"]["end"]
     if bar != "1d":
         raise NotImplementedError(f"bar {bar!r}: only 1d so far (see CONTRACTS.md open questions)")
+    start = window.build_start(cfg, CONFIG_DIR)
+    log.info(
+        "building %s .. %s: data.start %s minus a %d-bar warm-up",
+        start,
+        end,
+        cfg["data"]["start"],
+        window.warmup_bars(cfg, CONFIG_DIR),
+    )
     return bar, start, end
 
 

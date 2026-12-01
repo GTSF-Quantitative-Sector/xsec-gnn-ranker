@@ -12,6 +12,7 @@ Extracts are raw source rows, never modified here. Dates stay as the source writ
 
 import logging
 import os
+import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -22,12 +23,26 @@ import psycopg2
 from dotenv import load_dotenv
 
 from gnns.config import CONFIG_DIR, ROOT, git_sha
-from gnns.data import store, universes
+from gnns.data import store, universes, window
 
 log = logging.getLogger(__name__)
 HOST, PORT, DBNAME = "wrds-pgdata.wharton.upenn.edu", 9737, "wrds"
 TIMEOUT_MS = 900_000  # per query
+LOGIN_TIMEOUT_S = 120  # how long the login waits for the Duo approval
+REMIND_S = 15  # seconds between "still waiting for Duo" lines
 DS = "tr_ds_equities"
+
+
+def _still_waiting(stop: threading.Event) -> None:
+    """Log a reminder every `REMIND_S` seconds until the login returns (`stop` set)."""
+    waited = 0
+    while not stop.wait(REMIND_S):
+        waited += REMIND_S
+        log.info(
+            ">>> STILL WAITING FOR DUO: %d s of %d s; approve the push on your phone <<<",
+            waited,
+            LOGIN_TIMEOUT_S,
+        )
 
 
 def connect() -> "psycopg2.extensions.connection":
@@ -42,7 +57,15 @@ def connect() -> "psycopg2.extensions.connection":
         raise RuntimeError("WRDS_USERNAME is not set; add it to .env (README, 'WRDS access').")
     # None is dropped by psycopg2, and libpq then falls back to the pgpass file.
     password = os.environ.get("WRDS_PASSWORD") or None
-    log.info("connecting to WRDS as %s (approve the Duo push if your phone asks)", user)
+    log.info(
+        ">>> WAITING FOR DUO: approve the push on your phone (connecting as %s; "
+        "gives up after %d s) <<<",
+        user,
+        LOGIN_TIMEOUT_S,
+    )
+    stop = threading.Event()
+    reminder = threading.Thread(target=_still_waiting, args=(stop,), daemon=True)
+    reminder.start()
     try:
         conn = psycopg2.connect(
             host=HOST,
@@ -52,12 +75,17 @@ def connect() -> "psycopg2.extensions.connection":
             password=password,
             sslmode="require",
             gssencmode="disable",  # WRDS doesn't use Kerberos; skip that attempt
-            connect_timeout=120,  # the login waits for the Duo approval
+            connect_timeout=LOGIN_TIMEOUT_S,  # the login waits for the Duo approval
         )
     except psycopg2.OperationalError as e:
         raise RuntimeError(
-            f"could not connect to WRDS: {e}\nCheck WRDS_USERNAME and WRDS_PASSWORD in .env."
+            f"could not connect to WRDS: {e}\nIf no Duo push was approved, that is the usual "
+            "cause: try once more while watching your phone (repeated unanswered pushes lock "
+            "the Duo account). Otherwise check WRDS_USERNAME and WRDS_PASSWORD in .env."
         ) from e
+    finally:
+        stop.set()
+    log.info(">>> DUO APPROVED: connected to WRDS <<<")
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute(f"SET statement_timeout = {TIMEOUT_MS}")
@@ -189,13 +217,14 @@ EXTRACTS: list[tuple[str, str, Callable[[object, dict], pl.DataFrame]]] = [
 def fetch(cfg: dict, universe: str = "sp500") -> list[Path]:
     """Fetch every extract for membership universe `universe` and write each one.
 
-    Rows start at the configured `data.start` (constituent spells that end before it are
-    kept in `ds_constituents` but don't select securities).
+    Rows start at the build start, `data.start` minus the warm-up (`gnns.data.window`);
+    constituent spells that end before it are kept in `ds_constituents` but don't select
+    securities.
     """
     spec = universes.spec(universe, CONFIG_DIR)
     if spec["kind"] != "membership" or spec.get("source") != "datastream":
         raise ValueError(f"universe {universe!r} is not a Datastream membership universe")
-    start: date = cfg["data"]["start"]
+    start: date = window.build_start(cfg, CONFIG_DIR)
     ctx = {"list_code": spec["list_code"], "start": start}
     fetched_at, sha = datetime.now(UTC).isoformat(), git_sha()
     frames: dict[str, tuple[str, pl.DataFrame]] = {}

@@ -15,6 +15,15 @@ consumer. Status: **DRAFT** — finalize after the first dry run.
 - Timestamps mark the **end** of the bar, tz-aware `America/New_York`. Data stamped `t`
   is known at `t`; using rows with `timestamp <= t` is look-ahead-safe. Daily bars are
   stamped 16:00 ET, including early-close days (conservative).
+- **Date range and warm-up.** `data.start` is the first evaluated date: snapshots begin at
+  the first bar on or after it, and the `horizon_bars` grid is counted from there.
+  Datasets start earlier by a warm-up, the longest lookback anything needs: the largest
+  `features.min_history_bars` across `config/graphs/*.yaml` (and the selected graph's),
+  and each membership universe's longest `adv_windows`, in bars (`gnns.data.window`).
+  The builds and `gnns fetch-wrds` turn it into calendar days generously (1.5 per bar).
+  `gnns build-graphs` raises if fewer than the graph's `min_history_bars` bars precede
+  `data.start`. Folds are laid out from the first snapshot, so the warm-up never becomes
+  a fold.
 - Annualization is the only calendar-aware step: `bars_per_year` is derived from bar size
   in one function (`1d` → 252, `65m` → 6 × 252), from the one year length
   `metrics.TRADING_DAYS`.
@@ -329,7 +338,7 @@ Each kind of dataset adds its own fields. Price datasets:
 | :-- | :-- | :-- |
 | `universe` | str | folder name |
 | `bar` | str | e.g. `1d` |
-| `start`, `end` | str (ISO date) | requested range, inclusive |
+| `start`, `end` | str (ISO date) | requested range, inclusive (`start` is `data.start` minus the warm-up) |
 | `tickers` | list[str] | requested universe |
 
 Every pipeline run logs to MLflow the manifest of each dataset it opened, as read when it

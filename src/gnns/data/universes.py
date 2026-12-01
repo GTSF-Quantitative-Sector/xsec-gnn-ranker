@@ -13,10 +13,12 @@ import yaml
 from gnns.config import CONFIG_DIR
 
 KINDS = ("list", "membership")
+DEFAULT_ADV_WINDOWS = (20, 63)
 
 
 def spec(name: str, config_dir: Path = CONFIG_DIR) -> dict:
-    """The validated definition of universe `name`."""
+    """The validated definition of universe `name` (a membership universe's
+    `adv_windows` filled with the default when the file leaves it out)."""
     path = config_dir / "universes" / f"{name}.yaml"
     if not path.exists():
         raise FileNotFoundError(f"universe {name!r}: no definition at {path}")
@@ -30,7 +32,7 @@ def spec(name: str, config_dir: Path = CONFIG_DIR) -> dict:
         if dupes := sorted({t for t in tickers if tickers.count(t) > 1}):
             raise ValueError(f"{path}: duplicate tickers {dupes}")
     else:
-        w = s.get("adv_windows", [20, 63])
+        w = s.setdefault("adv_windows", list(DEFAULT_ADV_WINDOWS))
         if not w or not all(isinstance(x, int) and x > 0 for x in w) or len(set(w)) < len(w):
             raise ValueError(f"{path}: adv_windows must be distinct positive integers, got {w!r}")
     return s

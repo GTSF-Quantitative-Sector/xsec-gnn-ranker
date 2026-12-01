@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -48,6 +48,21 @@ def test_snapshots_every_k_bars_once_nodes_are_eligible(tmp_path):
     # Bars 0..29; positions 0, 5, ..., 25; eligibility starts at position 5.
     assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
     assert all(s.edge_index.shape == (2, 6) for s in snaps)
+
+
+def test_snapshots_start_at_data_start_and_count_the_grid_from_there(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["data"]["start"] = date(2024, 1, 9)  # bars 0..7 (Jan 1..8) are warm-up
+    snaps = build_snapshots(cfg).snapshots
+    # The grid starts at bar 8 (Jan 9); the warm-up makes every node eligible there.
+    assert [s.timestamp.day for s in snaps] == [9, 14, 19, 24, 29]
+
+
+def test_a_warm_up_shorter_than_min_history_bars_says_to_rebuild(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["data"]["start"] = date(2024, 1, 4)  # 3 bars before it, 5 needed
+    with pytest.raises(ValueError, match="the built data has 3. Rebuild"):
+        build_snapshots(cfg)
 
 
 def test_history_shorter_than_price_window_raises(tmp_path):

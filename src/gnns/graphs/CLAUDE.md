@@ -32,7 +32,9 @@ correlation builder that exercises the pipeline end to end.
   leaves a gap in the `horizon_bars` grid, which the backtest skips rather than counting
   as cash.
 - Which timestamps are built is the run's choice, not the builder's: one snapshot every
-  `horizon_bars` in `config/config.yaml`, shared by every construction.
+  `horizon_bars` in `config/config.yaml`, shared by every construction, counted from the
+  first bar on or after `data.start`. The bars before it are warm-up only (the data build
+  starts that far back; `gnns.data.window`).
 - Each construction has `config/graphs/<name>.yaml` (builder, universe, optional
   `universe_filters` narrowing a membership universe via `gnns.data.restrict`, `params`,
   its own node `features`, `sources`) and `docs/graphs/<name>.md` (template:

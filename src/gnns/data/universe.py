@@ -22,7 +22,7 @@ from pathlib import Path
 
 import polars as pl
 
-from gnns.data import massive, membership, restrict, security_master, store, wrds
+from gnns.data import massive, membership, restrict, security_master, store, universes, wrds
 from gnns.data.security_master import FAR
 
 log = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ ID_COLUMNS = (
     "permco",
 )
 CAP_UNIT = 1000.0  # CRSP's dlycap is in thousands of dollars
-DEFAULT_ADV_WINDOWS = (20, 63)
+DEFAULT_ADV_WINDOWS = universes.DEFAULT_ADV_WINDOWS
 OVERRIDES = "overrides.csv"  # reviewed identifier fixes, in config/universes/
 
 
@@ -115,7 +115,7 @@ def mask(root: Path, name: str, filters: list[dict] | None = None) -> pl.DataFra
 def build(universe: str, spec: dict, start: date, end: date, root: Path, config_dir: Path) -> Built:
     """Assemble a Datastream membership universe; raises listing every fatal problem
     (security-master or membership invariants, members without a Massive symbol)."""
-    ex = load_extracts(root)
+    ex = load_extracts(root, start)
     crsp_last = _crsp_last(ex)
     if end > crsp_last:
         raise ValueError(
@@ -128,13 +128,19 @@ def build(universe: str, spec: dict, start: date, end: date, root: Path, config_
     return assemble(universe, spec, start, end, ex, fetch_bars(windows), config_dir)
 
 
-def load_extracts(root: Path) -> dict[str, pl.DataFrame]:
-    """The cached WRDS extracts this build reads; raises if one predates a needed column."""
+def load_extracts(root: Path, start: date | None = None) -> dict[str, pl.DataFrame]:
+    """The cached WRDS extracts this build reads; raises if one predates a needed column
+    or was fetched from a date after `start`."""
     ex = {}
     for name, cols in EXTRACTS.items():
-        df, _ = wrds.load(root, name)
+        df, manifest = wrds.load(root, name)
         if missing := sorted(set(cols) - set(df.columns)):
             raise ValueError(f"WRDS extract {name} lacks {missing}; re-run gnns fetch-wrds")
+        if start is not None and date.fromisoformat(manifest["start"]) > start:
+            raise ValueError(
+                f"WRDS extract {name} starts at {manifest['start']}, after this build's start "
+                f"{start} (data.start minus the warm-up); re-run gnns fetch-wrds"
+            )
         ex[name] = df
     return ex
 

@@ -383,8 +383,18 @@ def test_a_cache_without_the_new_columns_says_to_refetch(tmp_path, monkeypatch):
         universe.load_extracts(tmp_path)
 
 
+def test_a_cache_fetched_after_the_build_start_says_to_refetch(tmp_path, monkeypatch):
+    from gnns.data import wrds
+
+    full = {n: pl.DataFrame({c: [1] for c in cols}) for n, cols in universe.EXTRACTS.items()}
+    monkeypatch.setattr(wrds, "load", lambda root, name: (full[name], {"start": "2009-01-01"}))
+    assert set(universe.load_extracts(tmp_path, date(2009, 1, 1))) == set(full)
+    with pytest.raises(ValueError, match="starts at 2009-01-01, after this build's start"):
+        universe.load_extracts(tmp_path, date(2008, 12, 19))
+
+
 def test_build_refuses_an_end_after_crsp(tmp_path, monkeypatch):
     ex, _ = _world()
-    monkeypatch.setattr(universe, "load_extracts", lambda root: ex)
+    monkeypatch.setattr(universe, "load_extracts", lambda root, start=None: ex)
     with pytest.raises(ValueError, match="after CRSP's last date 2020-03-31"):
         universe.build("u", SPEC, START, date(2020, 4, 30), tmp_path, tmp_path)
