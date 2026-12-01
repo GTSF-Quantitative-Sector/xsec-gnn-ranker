@@ -89,8 +89,16 @@ before loading any data and print the expected list if they differ.
 
 ## Status
 
-Phase 2 model and builder, run on sector ETFs only. Tuning and the held-out comparison with
-`glasso_corr` wait for the stock universe (#1).
+Phase 2 model and builder, run on sector ETFs and, locally, on 96 large US stocks (last
+paragraph). Tuning and the held-out comparison with `glasso_corr` wait for the
+point-in-time stock universe (#1).
+
+The 2026-11-10 ETF runs used code before a rebase, with uncommitted changes, so their
+commit is not in this history. Five of the six statistical-baseline runs below are on the
+commit "Document the lead_lag_signal param" (one on the commit before it, with
+uncommitted changes), and their default `lstm` reproduces that table's exactly. (Local
+MLflow records these runs under commit IDs from before this branch's commits were
+rewritten to a noreply author email; the code is the same.)
 
 Planted test (`tests/train/test_planted_lead_lag.py`): 6 followers repeat a leader's bars
 2 bars later among 12 nodes, with 3 candidates each in random order and fresh series every
@@ -129,3 +137,11 @@ by -0.009 (sd 0.013) and barely uses it (permutation importance 0.002); the lear
 2.95 and spread over 1 to 5 (6% near 1, 47% above 3), which is what picking the largest of
 five noisy correlations gives when there is no lead. Rerun both on the S&P 500, where the
 literature finds large, liquid names leading.
+
+Stock check (local, preliminary), 2026-12-01: the 96 large caps of `glasso_corr`'s stock
+check (survivorship-biased, Yahoo data, not in the repo), the S&P 500 draft's settings
+(window 120, alpha 0.35, `top_n` 10, lags 5, `top_k` 3), search folds only, 454 weekly
+test dates, seed 0 only (a run takes about 16 minutes here). `leadlag` -0.013, `lstm`
+-0.012, `leadlag` on random candidates -0.015 test IC: no lead-lag lift, and `leadlag`
+trails `glasso_corr`'s `gatv2` (-0.001) on these names. More seeds and the S&P 500 are
+still to run.

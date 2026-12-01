@@ -80,8 +80,14 @@ sweep combinations with the same estimate settings and `lead_lag` reuse them.
 
 ## Status
 
-Phase 1 builder, run on sector ETFs only. Tuning (`window_bars`, `alpha`, `market`) and the
-held-out score wait for the stock universe (#1).
+Phase 1 builder, run on sector ETFs and, locally, on 96 large US stocks (last section).
+Tuning (`window_bars`, `alpha`, `market`) and the held-out score wait for the
+point-in-time stock universe (#1).
+
+Some ETF runs below used code that was not committed yet (their MLflow `git_sha` ends in
+`-dirty`: the 2026-11-10, network momentum and signed-edge runs). Rerun on the final code
+with seeds 0 to 4, the default gives `gatv2` -0.005 and `mlp` -0.007 test IC, against
+-0.004 and -0.007 in the first table.
 
 Sector-ETF runs, 2026-11-10: search folds only, 3 seeds each, default config unless named.
 Means over seeds; lift is the model's test IC minus its matched MLP's on the same run, with
@@ -173,3 +179,65 @@ eigenvector centrality correlates +0.51 across ETFs with 60-bar beta to SPY, and
 beta leaves +0.025 (t 1.8), two thirds of its IC. XLE has a beta of 1.05 but sits at the
 edge of the graph, next to XLU (beta 0.50). So beta alone is not enough of a control; the
 S&P 500 test needs a sector control (a sector-neutral IC) as well.
+
+### Stock check (local, preliminary), 2026-12-01
+
+96 large US stocks, 7 to 9 per GICS sector, daily bars 2010 to mid-2026 from Yahoo's public
+chart endpoint (dividend-adjusted like Massive's), kept out of the repo. They are today's
+large caps, so the list has survivorship bias: an early read, not the project's result.
+Settings were fixed before any stock data was seen (the S&P 500 draft's window 120,
+alpha 0.35, `market: none`); `eval.quantiles` 10 and `backtest.top_k` 10. Search folds
+only: 454 weekly test dates, 2014 to 2023.
+
+The graph finds economic structure from prices alone: about 15 neighbors per stock, 31%
+of edges joining two stocks of the same sector against 8% for random pairs (29 to 43%
+across alpha 0.2 to 0.5 and window 60), and 89% of a week's edges still there the next
+week. `random_edges` keeps every degree and brings the same-sector share to 8.6%.
+
+Peer-relative reversal, no training (681 weekly dates, 2010 to 2023): the rank IC of a
+stock's own 1-day return is -0.008 (t -0.96); its 1-day return minus its glasso
+neighbors' (`peer_dev_1`) has -0.016 (t -3.65), significant in both halves (t -2.85 and
+-2.30). Sector peers give -0.014 (t -3.06), random neighbors with the same degrees -0.008
+(t -1.08). The 5-day version: -0.012 (t -2.66). So glasso picks peers about as good as
+GICS sectors without being told them, and better than random ones (by 0.0075, t -1.3,
+not significant on its own). Plain momentum, volatility and `nbr_mom_<k>` showed nothing
+(|t| < 1).
+
+Models, seeds 0 to 4, default inputs:
+
+| Run | Test IC | Minus `mlp`, paired by seed |
+| :-- | --: | --: |
+| `gatv2` | -0.001 | +0.008 (t 1.0, ahead in 4 of 5 seeds) |
+| `mlp` | -0.009 | |
+| `gatv2`, `random_edges` | -0.007 | +0.002 |
+
+`gatv2` beats the random graph by +0.006 (t 0.65, 4 of 5 seeds): consistent, not
+significant. Its lead is between sectors: the sector-neutral IC lift is -0.003. No model
+has signal of its own (every |t| < 1); the default inputs have no 1-day return, and GATv2
+cannot form the peer difference above, which is why `peer_deviation` exists.
+
+Ideas on the same names and folds, seeds 0 and 1 (the two losses are local experiments,
+not in this branch: losses are the train workstream's code):
+
+| Inputs and loss | `gatv2` | `mlp` |
+| :-- | --: | --: |
+| default, ListMLE (seeds 0 to 4) | -0.001 | -0.009 |
+| + `momentum` 1 and 5 | +0.008 | -0.014 |
+| + those and `peer_deviation: [1, 5]` | +0.008 | -0.010 |
+| same, with `random_edges` | -0.005 | -0.011 |
+| + peer columns, IC loss (minus the correlation with ranked returns) | +0.013 | +0.012 |
+| + peer columns, top-10 ListMLE (only the 10 best returns' order counts) | +0.014 | +0.015 |
+
+- With the peer columns, `gatv2` on the glasso graph beats `gatv2` on the random graph by
+  +0.013 (t 1.2) and its own `mlp` by +0.018 (t 2.1), in both seeds.
+- The loss mattered most. Top-10 ListMLE moved the `mlp` from -0.010 to +0.015 test IC
+  and its top 10's return over the equal-weighted 96 by +11%/yr gross (t 1.3), in both
+  seeds; with it, `gatv2` and `mlp` tie.
+- No configuration is significant on its own (best t about 1.2 over 454 dates). The
+  trained models' weekly IC varies 2.5 times as much as the raw peer signal's (standard
+  deviation 0.28 against 0.11), which suggests bets on market-wide styles (volatility,
+  momentum) that swing week to week; training on beta- or sector-neutral returns is the
+  next thing to try.
+- About a dozen comparisons on 2 seeds: these are directions for the S&P 500 sweep
+  (`peer_deviation: [1, 5]` with `momentum` 1 and 5 in the features, and a top-k loss),
+  not findings.
