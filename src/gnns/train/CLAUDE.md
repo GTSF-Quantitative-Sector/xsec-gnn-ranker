@@ -57,7 +57,8 @@ loop. This layer reads machine settings.
   `fwd_return` where it has no label (#3), and nothing at trailing dates. Metrics drop the
   nulls; the backtest raises if it holds one.
 - Labels come from `labels.forward_returns(prices, h, delistings)`: a membership universe's
-  `delistings.parquet` gives names that delist inside the window a final-value label.
+  `delistings.parquet` gives names that delist inside the window a final-value label, and
+  a missing exit bar of a name that still trades exits at its last close before it.
 - Batch with `torch_geometric.loader.DataLoader`; graphs stay disjoint.
 - Model node columns = the construction's `features.list` columns plus builder-added
   columns listed in its graph file's `extra_model_features` (default `[]`); edge columns

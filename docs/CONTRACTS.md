@@ -352,8 +352,13 @@ Training passes the universe's `delistings.parquet` when it has one
 - **Delistings (#3):** a ticker whose exit bar is missing because its last bar `L` falls in
   the window (`i <= L < i+1+h`) is labeled from its final value `close[L] × (1 + delret)`:
   `fwd_return = close[L] × (1 + delret) / open[i+1] - 1`, or `delret` when `L = i`.
-- Any other missing entry or exit bar (a halt, a data gap) gives no row; such nodes are
-  left out of the loss and IC.
+- **Missing exit bar of a ticker that still trades** (it has a bar after `i+1+h`: a
+  no-trade day, a halt, a data gap): the exit is its last close before the exit bar,
+  `fwd_return = close[j] / open[i+1] - 1` with `j` the last bar in `i+1 .. i+h`. That's
+  the value held when the exit was due, so the label reads no bar after `i+1+h`, and
+  `label_end` is unchanged.
+- A missing entry bar, or a ticker that stops without a delisting record, gives no row;
+  such nodes are left out of the loss and IC.
 - **Predictions** (`predictions_<model>.parquet`) hold every ranked (`target_mask`) node at
   every date whose label window is complete, with a null `fwd_return` where the node has
   no label; dates in the last `horizon_bars + 1` bars give no rows. Every metric drops the
