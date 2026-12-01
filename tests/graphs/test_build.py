@@ -1,6 +1,6 @@
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -48,6 +48,21 @@ def test_snapshots_every_k_bars_once_nodes_are_eligible(tmp_path):
     # Bars 0..29; positions 0, 5, ..., 25; eligibility starts at position 5.
     assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
     assert all(s.edge_index.shape == (2, 6) for s in snaps)
+
+
+def test_snapshots_start_at_data_start_and_count_the_grid_from_there(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["data"]["start"] = date(2024, 1, 9)  # bars 0..7 (Jan 1..8) are warm-up
+    snaps = build_snapshots(cfg).snapshots
+    # The grid starts at bar 8 (Jan 9); the warm-up makes every node eligible there.
+    assert [s.timestamp.day for s in snaps] == [9, 14, 19, 24, 29]
+
+
+def test_a_warm_up_shorter_than_min_history_bars_says_to_rebuild(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["data"]["start"] = date(2024, 1, 4)  # 3 bars before it, 5 needed
+    with pytest.raises(ValueError, match="the built data has 3. Rebuild"):
+        build_snapshots(cfg)
 
 
 def test_history_shorter_than_price_window_raises(tmp_path):
@@ -166,4 +181,59 @@ def test_dates_without_a_target_node_are_dropped_and_logged(tmp_path, monkeypatc
 def test_no_target_node_on_any_date_raises(tmp_path, monkeypatch):
     cfg = _toy_cfg(tmp_path, monkeypatch, empty_days=[6, 11, 16, 21, 26])
     with pytest.raises(ValueError, match="toy: no snapshot has a target node"):
+        build_snapshots(cfg)
+
+
+def _universe_table(tmp_path) -> None:
+    """Every ETF trades all 30 days. XLK joins at day 16; XLE leaves at day 21; XLF is always
+    a member. mktcap ranks XLF, XLK, XLE."""
+    caps = {"XLE": 1.0, "XLF": 3.0, "XLK": 2.0}
+    member = {"XLE": range(20), "XLF": range(30), "XLK": range(15, 30)}
+    rows = [
+        (T0 + timedelta(days=i), k, T0.date(), i in member[k], k, 1.0, caps[k])
+        for k in member
+        for i in range(30)
+    ]
+    table = pl.DataFrame(
+        rows,
+        schema={
+            "timestamp": pl.Datetime("us", "America/New_York"),
+            "security_id": pl.String,
+            "list_date": pl.Date,
+            "member": pl.Boolean,
+            "company": pl.String,
+            "adv_63": pl.Float64,
+            "mktcap": pl.Float64,
+        },
+        orient="row",
+    )
+    store.write(table, tmp_path / "etfs" / "universe", MANIFEST, file="universe.parquet")
+
+
+def test_a_membership_universe_only_has_members_as_nodes(tmp_path):
+    cfg = _cfg(tmp_path)
+    _universe_table(tmp_path)
+    snaps, _, _ = build_snapshots(cfg)
+    nodes = {s.timestamp.day: sorted(s.node_ids.tolist()) for s in snaps}
+    assert nodes == {
+        6: ["XLE", "XLF"],
+        11: ["XLE", "XLF"],
+        16: ["XLE", "XLF", "XLK"],  # XLK's history before it joined counts
+        21: ["XLF", "XLK"],
+        26: ["XLF", "XLK"],
+    }
+
+
+def test_universe_filters_narrow_the_nodes(tmp_path):
+    cfg = _cfg(tmp_path)
+    _universe_table(tmp_path)
+    cfg["graph"]["universe_filters"] = [{"top_n": {"by": "mktcap", "n": 2}}]
+    nodes = {s.timestamp.day: sorted(s.node_ids.tolist()) for s in build_snapshots(cfg).snapshots}
+    assert nodes[11] == ["XLE", "XLF"] and nodes[16] == ["XLF", "XLK"]
+
+
+def test_universe_filters_need_a_membership_universe(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["graph"]["universe_filters"] = [{"top_n": {"by": "mktcap", "n": 2}}]
+    with pytest.raises(ValueError, match="need a membership universe"):
         build_snapshots(cfg)
