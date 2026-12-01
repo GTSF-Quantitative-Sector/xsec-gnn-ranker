@@ -64,6 +64,12 @@ loop. This layer reads machine settings.
   only those in `model_edge_attrs` (default `[]`).
 - `y` is the raw forward return (`gnns.data.labels`); losses that need ranks rank inside
   the loss.
+- Losses (`losses.py`): `listmle` (default); `listmle_top10`, top-k ListMLE with k = 10
+  (Xia, Liu and Li 2009: only the true top 10's order counts, the rest only as names to
+  beat), aimed at the long-only top-k portfolio; `ic`, minus the Pearson correlation of
+  the scores with the ranks of y per snapshot, aimed at rank IC (snapshots with fewer
+  than 3 labelled nodes are skipped). On 96 large caps (`docs/experiments/stock_check.md`)
+  both moved the `mlp` from about -0.010 to +0.012 to +0.015 test IC, on 2 seeds.
 - Nodes without a label stay in the graph (they still pass messages) and are excluded
   from the loss and IC via `label_mask`: whether a label exists depends on bars after `t`.
 - Normalizes those features cross-sectionally at each `t`, per node type, using one

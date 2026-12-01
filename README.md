@@ -228,7 +228,9 @@ Needs the construction's universe and the `benchmarks` universe built (`gnns bui
    epochs, early-stopping patience, seed), `eval` (quantiles, permutation repeats,
    rolling-IC window), `backtest` (see "Backtest") and `normalize`. `train` holds the
    defaults for both models; either model can override any of them except `seed` under
-   its own `train:` in the graph file:
+   its own `train:` in the graph file. `train.loss` is `listmle` (the default),
+   `listmle_top10` (only the order of each snapshot's 10 best returns counts, for a
+   long-only top 10) or `ic` (minus the correlation of the scores with ranked returns):
 
        model:
          name: gatv2
