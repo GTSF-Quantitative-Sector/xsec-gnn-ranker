@@ -179,6 +179,24 @@ def test_bars_after_the_crsp_delisting_are_cut_and_reported():
     ]
 
 
+def test_symbol_gaps_stop_at_the_crsp_delisting_even_while_datastream_has_a_ticker():
+    d = _days(date(2009, 5, 25), 12)
+    members = pl.DataFrame({"security_id": ["G"] * 12 + ["H"] * 12, "date": d + d})
+    # Both have bars (a symbol) for the first 5 sessions only; Datastream gives both an
+    # (OTC) ticker throughout.
+    used = pl.DataFrame({"security_id": ["G"] * 5 + ["H"] * 5, "date": d[:5] + d[:5]})
+    sm = _sm(
+        [
+            ("G", "ticker_datastream", "GQ", date(2000, 1, 1), None, "datastream"),
+            ("H", "ticker_datastream", "HQ", date(2000, 1, 1), None, "datastream"),
+        ]
+    )
+    # CRSP delists G after its 5th session; H is not delisted.
+    ends = pl.DataFrame({"security_id": ["G"], "last_day": [d[4]], "delret": [-0.9]})
+    gaps = universe.symbol_gaps(members, used, sm, pl.Series(d), ends)
+    assert gaps.rows() == [("H", d[5], d[11], 7)]
+
+
 def test_market_cap_sums_every_class_of_the_company_in_dollars():
     day = date(2020, 3, 2)
     daily = _daily(

@@ -4,7 +4,7 @@ data:
     - sector_etfs
     - benchmarks
   bar: 1d                 # shared by every universe above
-  start: 2010-01-01
+  start: 2009-01-01       # 2009 is warm-up for feature lookbacks
   end: 2025-12-31         # inclusive; at most CRSP's last date (sp500 prices use CRSP's
                           # factors; extending past it is an open issue)
 

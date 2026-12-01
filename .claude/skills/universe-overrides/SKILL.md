@@ -65,7 +65,9 @@ overwrite it, and nobody could review it.
 | Build fails: member sessions without a Massive symbol (more than 5 in a row), or `member_sessions_without_symbol` | Datastream's ticker history misses the ticker the security traded under | `ticker_massive` row for that ticker and span |
 | `ticker_intervals_without_bars` | Massive spells the ticker differently, or the security wasn't trading yet | `ticker_massive` row with Massive's spelling; nothing if it wasn't trading |
 | Build fails: two securities share an identifier on a date | a reused ticker, or Datastream switching a day early or late | a row with an empty `value` on the wrong security for those dates; or a `ticker_massive` row moving the span |
-| `member_sessions_without_bar` | usually a trading halt | none, unless another symbol has bars that continue the price |
+| `member_sessions_without_bar`, a few sessions | a trading halt | none, unless another symbol has bars that continue the price |
+| `member_sessions_without_bar`, a long run | Massive spells the ticker differently for part of a Datastream ticker span (Viacom B: `VIA.B` on the NYSE, `VIAB` after its Nasdaq move, while Datastream writes `VIAB` throughout); or the override span starts too late | `ticker_massive` row for the other spelling and that part of the span; or move the row's `valid_from` |
+| Member sessions before the first bar of a new security | a spinoff listed by S&P before it trades (Millrose, 2025) | none |
 | `placeholder_list_entries` | Datastream placeholder lines | none (expected), unless the entry is a real security: then `ticker_datastream` / `cusip` rows from Datastream's own data |
 | `invalid_bars_dropped` | bad vendor bars | none: the bars are dropped; report many on one security |
 | `bars_after_crsp_delisting` | OTC trading after a delisting (expected) | none; report a security cut while it was clearly still listed |

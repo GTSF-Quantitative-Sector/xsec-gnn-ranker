@@ -177,8 +177,10 @@ a member; narrowing to one class per company is a restriction (below).
   reported.
 - Invariants (`gnns build-universe` fails, listing violations): one security's membership
   intervals don't overlap and each ends after it starts; every member session on which
-  Datastream still gives the security a ticker has a `ticker_massive`, except holes of at
-  most 5 sessions in a row (as around a seizure or a ticker change), which are reported.
+  Datastream still gives the security a ticker, up to its last CRSP trading day if CRSP
+  delists it (later OTC trading is covered by the delisting return), has a
+  `ticker_massive`, except holes of at most 5 sessions in a row (as around a seizure or a
+  ticker change), which are reported.
 
 ### universe.parquet
 

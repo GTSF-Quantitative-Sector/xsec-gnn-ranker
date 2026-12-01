@@ -183,7 +183,7 @@ stage does, edit config, not code.
            - sector_etfs
            - benchmarks
          bar: 1d            # shared by every universe; only 1d is supported so far
-         start: 2010-01-01
+         start: 2009-01-01  # the year before 2010 is warm-up for feature lookbacks
          end: 2025-12-31    # inclusive; at most CRSP's last date while sp500 is built
 
 3. Run `gnns build-data` (for `sp500`, after `gnns build-universe`).

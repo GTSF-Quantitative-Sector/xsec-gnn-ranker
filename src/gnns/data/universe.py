@@ -241,7 +241,7 @@ def assemble(
         raise ValueError(_listing("membership invariants broken", problems))
     members = member_sessions(iv, sessions)
 
-    gaps = symbol_gaps(members, used, sm, sessions)
+    gaps = symbol_gaps(members, used, sm, sessions, ends)
     reports["member_sessions_without_symbol"] = gaps
     if (fatal := gaps.filter(pl.col("sessions") > MAX_SYMBOL_GAP)).height:
         raise ValueError(
@@ -666,7 +666,8 @@ def cut_at_delisting(raw: pl.DataFrame, ends: pl.DataFrame) -> tuple[pl.DataFram
 
 def market_caps(crsp_daily: pl.DataFrame) -> pl.DataFrame:
     """(permco, date, mktcap): each company's market cap in dollars, the sum of `dlycap`
-    over every security of the PERMCO CRSP prices that day (each listed share class)."""
+    over every security of the PERMCO CRSP prices that day (each listed share class).
+    Not filtered by CRSP's security type: a member's own record can be typed a fund."""
     return (
         crsp_daily.filter(
             pl.col("dlycap").is_not_null() & (pl.col("dlydelflg").fill_null("N") != "Y")
@@ -726,12 +727,17 @@ def _carry_adv(rows: pl.DataFrame, raw: pl.DataFrame, windows: tuple[int, ...]) 
 
 
 def symbol_gaps(
-    members: pl.DataFrame, used: pl.DataFrame, sm: pl.DataFrame, sessions: pl.Series
+    members: pl.DataFrame,
+    used: pl.DataFrame,
+    sm: pl.DataFrame,
+    sessions: pl.Series,
+    ends: pl.DataFrame,
 ) -> pl.DataFrame:
     """Runs of member sessions without a Massive symbol: `(security_id, first, last,
     sessions)`. A member that stops trading stays a member until the next list, so only
-    sessions while Datastream still gives it a ticker count (its ticker history ends, at
-    the latest at its Datastream delisting date, when it stops trading)."""
+    sessions until it stops count: its last CRSP trading day if CRSP delists it (`ends`,
+    from `crsp_ends`; later OTC trading is covered by the delisting return), else the end
+    of its Datastream ticker history."""
     ticker_end = (
         sm.filter(pl.col("id_type") == "ticker_datastream")
         .group_by("security_id")
@@ -744,7 +750,9 @@ def symbol_gaps(
     no_symbol = (
         members.join(used, on=["security_id", "date"], how="anti")
         .join(ticker_end, on="security_id", how="left")
+        .join(ends.select("security_id", "last_day"), on="security_id", how="left")
         .filter(pl.col("end").is_null() | (pl.col("date") <= pl.col("end")))
+        .filter(pl.col("last_day").is_null() | (pl.col("date") <= pl.col("last_day")))
     )
     pos = pl.DataFrame({"date": sessions.unique().sort()}).with_columns(i=pl.int_range(pl.len()))
     return (
