@@ -1,0 +1,55 @@
+# Stock check (docs/experiments/stock_check.md): lead_lag on the 96 large US stocks in
+# tickers.csv, daily bars from Yahoo (fetch_yahoo.py), not Massive. Today's large caps, so
+# survivorship-biased: an early read before the point-in-time S&P 500 (#1). Settings are
+# the S&P 500 draft's, fixed before any stock data was seen. Used by train.py; not a team
+# construction (`gnns train` does not see it).
+
+# --- 1. CONSTRUCTION, FIXED ---
+builder: lead_lag
+universe: largecap99
+
+# --- 2. SHARED DATA SIDE ---
+params:
+  window_bars: 120
+  alpha: 0.35
+  market: none
+  min_coverage: 0.9
+  top_n: 10
+  seq_bars: 10
+  channels: [ret, open, high, low, volume]
+  lead_lag_signal: 0
+  random_candidates: false
+features:
+  min_history_bars: 120
+  list:
+    - {name: momentum, bars: 20}
+    - {name: momentum, bars: 60}
+    - {name: volatility, bars: 20}
+extra_model_features: [
+  ret_0, ret_1, ret_2, ret_3, ret_4, ret_5, ret_6, ret_7, ret_8, ret_9,
+  open_0, open_1, open_2, open_3, open_4, open_5, open_6, open_7, open_8, open_9,
+  high_0, high_1, high_2, high_3, high_4, high_5, high_6, high_7, high_8, high_9,
+  low_0, low_1, low_2, low_3, low_4, low_5, low_6, low_7, low_8, low_9,
+  volume_0, volume_1, volume_2, volume_3, volume_4, volume_5, volume_6, volume_7, volume_8,
+  volume_9]
+
+# --- 3. GNN ---
+model:
+  name: leadlag
+  seq_bars: 10
+  channels: 5
+  hidden: 32
+  lags: 5
+  top_k: 3
+  dropout: 0.1
+  train: {}
+model_edge_attrs: []
+
+# --- 4. BASELINE ---
+baseline:
+  name: lstm
+  seq_bars: 10
+  channels: 5
+  hidden: 32
+  dropout: 0.1
+  train: {}

@@ -183,7 +183,8 @@ S&P 500 test needs a sector control (a sector-neutral IC) as well.
 ### Stock check (local, preliminary), 2026-12-01
 
 96 large US stocks, 7 to 9 per GICS sector, daily bars 2010 to mid-2026 from Yahoo's public
-chart endpoint (dividend-adjusted like Massive's), kept out of the repo. They are today's
+chart endpoint (dividend-adjusted like Massive's; `scripts/stock_check/` rebuilds the data
+and reruns everything, `docs/experiments/stock_check.md` has the details). They are today's
 large caps, so the list has survivorship bias: an early read, not the project's result.
 Settings were fixed before any stock data was seen (the S&P 500 draft's window 120,
 alpha 0.35, `market: none`); `eval.quantiles` 10 and `backtest.top_k` 10. Search folds
@@ -216,8 +217,9 @@ significant. Its lead is between sectors: the sector-neutral IC lift is -0.003. 
 has signal of its own (every |t| < 1); the default inputs have no 1-day return, and GATv2
 cannot form the peer difference above, which is why `peer_deviation` exists.
 
-Ideas on the same names and folds, seeds 0 and 1 (the two losses are local experiments,
-not in this branch: losses are the train workstream's code):
+Ideas on the same names and folds, seeds 0 and 1 (the two losses are in
+`src/gnns/train/losses.py`; full write-up, commands and settings:
+`docs/experiments/stock_check.md`):
 
 | Inputs and loss | `gatv2` | `mlp` |
 | :-- | --: | --: |

@@ -353,3 +353,20 @@ forward return stops the backtest with an error.
 
 If you shrink `cost_bps`, metrics for levels you removed stay on the run from the earlier
 backtest; the `backtest.cost_bps` tag lists the current levels.
+
+### Stock check (preliminary, outside the pipeline)
+
+A first look at both correlation-track constructions on 96 large US stocks, before the
+point-in-time S&P 500 universe exists. Its prices come from Yahoo's free chart endpoint,
+not Massive, and the list is today's large caps (survivorship-biased), so it is an early
+read, not a result. Results and the settings of every run: `docs/experiments/stock_check.md`.
+
+    python scripts/stock_check/fetch_yahoo.py           # prices into data/largecap99/1d
+    python scripts/stock_check/graph_diag.py            # the graph's structure
+    python scripts/stock_check/factor_study.py          # peer-relative reversal, no training
+    python scripts/stock_check/train.py glasso_largecap99 0 --label s_glasso --runs-log runs.log cfg.eval.quantiles=10 cfg.backtest.top_k=10
+    python scripts/stock_check/analyze.py runs.log s_glasso:model-s_glasso:baseline
+
+`train.py` trains one run from a graph file in `scripts/stock_check/` (with overrides as in
+a sweep grid; `cfg.` prefixes a `config/config.yaml` path) and logs it to MLflow like
+`gnns train`; `analyze.py` compares runs from their saved predictions.
