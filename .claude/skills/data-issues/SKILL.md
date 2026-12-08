@@ -1,27 +1,29 @@
 ---
 name: data-issues
-description: Research the open issues `gnns check-data` lists in data/sp500/checks.csv (or a failed `gnns build-universe`) and propose a reviewed row in config/universes/overrides.csv for each, a fix or an `accepted` row, with evidence, for the user to review. Use after each raw build, when the build fails on identifiers, or when asked to review the data checks.
+description: Research the open issues `gnns check-data` lists in data/sp500/checks.csv (or a failed `gnns build-universe`) and propose a reviewed row for each, a fix in config/universes/overrides.csv or an accepted row in config/universes/accepted.csv, with evidence, for the user to review. Use after each raw build, when the build fails on identifiers, or when asked to review the data checks.
 ---
 
 # Data issues
 
 The builds apply uniform rules; `gnns check-data` lists everything left for a person to
 look at, one issue per row of `data/sp500/checks.csv` (`check, security_id, first, last,
-detail`). Your job: research each open issue and end it with a reviewed row in
-`config/universes/overrides.csv` (`security_id, id_type, value, valid_from, valid_to,
-note`), or a code change when a rule is wrong for every security alike. Rules:
+detail`). Your job: research each open issue and end it with one reviewed row, or a code
+change when a rule is wrong for every security alike. Rules:
 docs/CONTRACTS.md, "Data checks" and "Identifiers". Never edit anything under `data/`: the
 next build overwrites it, and nobody could review it.
 
 Two kinds of row:
 
-- **A fix.** It replaces what the build derived for that security and `id_type` on the
-  dates it covers (an empty `value` only removes). For `ticker_massive`, the build also
-  fetches that symbol's bars.
-- **Accepted.** `id_type` `accepted`, `value` the check's name, dates covering the issue
-  (`first`..`last`, or wider for a known pattern), and a note saying what you found and why
-  nothing needs to change. It changes nothing in the build and drops the issue from later
-  check runs.
+- **A fix,** in `config/universes/overrides.csv` (`security_id, id_type, value,
+  valid_from, valid_to, note`). It replaces what the build derived for that security and
+  `id_type` on the dates it covers (an empty `value` only removes); for `ticker_massive`,
+  the build also fetches that symbol's bars. A `switch_ratio` row sets a CRSP record
+  switch's terms. Prices and returns are never set by hand.
+- **Accepted,** in `config/universes/accepted.csv` (`check, security_id, first, last,
+  note`): the issue's own row from `checks.csv`, with a note saying what you found and why
+  nothing needs to change. One row per issue, after looking at that security on that day:
+  never a row covering a whole date or many issues at once, so a new problem is never
+  hidden. It changes nothing in the build and drops that issue from later runs.
 
 ## Data rules
 

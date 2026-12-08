@@ -123,10 +123,11 @@ def test_accepted_rows_drop_the_issues_they_cover():
     )
     accepted = pl.DataFrame(
         {
-            "security_id": ["A"],
             "check": ["close_vs_crsp"],
-            "valid_from": [D[0]],
-            "valid_to": [D[2]],
+            "security_id": ["A"],
+            "first": [D[0]],
+            "last": [D[2]],
+            "note": ["reviewed"],
         }
     )
     kept, n = checks.drop_accepted(issues, accepted)
@@ -134,16 +135,29 @@ def test_accepted_rows_drop_the_issues_they_cover():
     assert n == {"close_vs_crsp": 1}
 
 
-def test_accepted_rows_never_reach_the_build(tmp_path):
+def test_accepted_issues_live_in_their_own_file_and_name_real_checks(tmp_path):
+    path = tmp_path / "accepted.csv"
+    path.write_text(
+        "check,security_id,first,last,note\n"
+        "close_vs_crsp,1,2020-01-02,2020-01-02,a late Massive print (reviewed)\n"
+    )
+    assert checks.read_accepted(path).select("check", "security_id", "first").rows() == [
+        ("close_vs_crsp", "1", date(2020, 1, 2))
+    ]
+    path.write_text("check,security_id,first,last,note\nno_such_check,1,2020-01-02,2020-01-02,x\n")
+    with pytest.raises(ValueError, match="unknown checks"):
+        checks.read_accepted(path)
+
+
+def test_switch_ratio_rows_never_reach_the_identifier_table(tmp_path):
     path = tmp_path / "overrides.csv"
     path.write_text(
         "security_id,id_type,value,valid_from,valid_to,note\n"
         "1,ticker_massive,AAA,2020-01-01,2020-02-01,a fix\n"
-        "1,accepted,close_vs_crsp,2020-01-01,,a bad Massive print (reviewed)\n"
+        "1,switch_ratio,2.0,2020-03-02,2020-03-02,two new shares per old\n"
     )
     assert security_master.read_overrides(path)["id_type"].to_list() == ["ticker_massive"]
-    acc = security_master.read_accepted(path)
-    assert acc.rows() == [("1", "close_vs_crsp", date(2020, 1, 1), None)]
+    assert security_master.read_switch_ratios(path).rows() == [("1", date(2020, 3, 2), 2.0)]
 
 
 def test_every_check_is_listed_once():

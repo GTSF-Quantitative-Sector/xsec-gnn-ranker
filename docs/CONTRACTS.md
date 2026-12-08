@@ -91,7 +91,8 @@ and delistings from them and Massive; `gnns build-data` adjusts the
 raw bars into prices. Neither connects to WRDS. Extracts and everything built from them
 stay under `data/` and are never committed. The builds apply uniform rules and fail only on
 output that would be invalid; everything else to look at is listed by `gnns check-data`
-("Data checks"), and fixed or accepted in the reviewed overrides file ("Identifiers").
+("Data checks"), and fixed in the reviewed overrides file ("Identifiers") or accepted in
+the reviewed accepted-issues file ("Data checks").
 
 A construction-specific source is a folder under the data root, named in its graph file's
 `sources:` (e.g. `data/macro/` with `macro.parquet` and `manifest.json`). A source whose
@@ -153,7 +154,7 @@ product's share part.
 - **The data ends at CRSP's last date:** `data.end` may not be later (both builds raise).
   Extending past it is issue #24.
 - `gnns check-data` prints the share of member sessions on which the adjusted close-to-close
-  return matches CRSP's `dlyret`, and lists the ones off by more than 2% that a bad Massive
+  return matches CRSP's `dlyret`, and lists the ones off by more than 0.1% that a bad Massive
   close doesn't explain.
 
 **Missing bars** are absent rows, not NaN rows. Consumers that need a dense
@@ -302,9 +303,7 @@ Its rows are `(security_id, id_type, value, valid_from, valid_to, source)`, date
   `config/universes/overrides.csv` (`security_id, id_type, value, valid_from, valid_to,
   note`) replace derived rows for the same `security_id` and `id_type` on the dates they
   cover; an empty `value` only removes. A `ticker_massive` override's symbol is also
-  fetched. A row with `id_type = accepted` changes nothing in the build: its `value` names
-  a `gnns check-data` check, and it marks that check's issues of the security within its
-  dates as reviewed and accepted. A row with `id_type = switch_ratio` sets a CRSP record
+  fetched. A row with `id_type = switch_ratio` sets a CRSP record
   switch's terms ("prices.parquet"): `value` is the new shares per old share, `valid_from`
   the event day. The project skill `data-issues` is the procedure for
   researching issues and proposing rows.
@@ -376,8 +375,8 @@ parent run; `gnns backtest` logs `backtest/manifest_benchmarks.json`.
 and the cached WRDS extracts, prints a table (check, open issues, accepted issues) and the
 CRSP return match, and writes the open issues to `data/<universe>/checks.csv`
 (`check, security_id, first, last, detail`), replacing the last run's. Run it after each
-raw build. Checks cover member sessions from `data.start` unless noted; prices are
-compared within 2%.
+raw build. Checks cover member sessions from `data.start` unless noted; prices and returns
+are compared within 0.1% (10 bps).
 
 | Check | Lists |
 | :-- | :-- |
@@ -397,8 +396,12 @@ compared within 2%.
 | `invalid_bars_dropped` | Massive bars dropped as invalid (from the raw bars' manifest) |
 | `list_entry_not_in_universe` | S&P list entries whose security isn't in the table |
 
-Each issue is reviewed (the `data-issues` skill): fixed by an identifier override, or
-accepted by an `accepted` overrides row, which drops it from later runs.
+Each issue is reviewed, one at a time (the `data-issues` skill): fixed by an overrides row
+("Identifiers"), or accepted by a row in the tracked `config/universes/accepted.csv`
+(`check, security_id, first, last, note`), which drops that issue (same check and security,
+dates inside `first`..`last`) from later runs. An accepted row covers one reviewed issue,
+never a whole date or check, so a new problem is never hidden by an old acceptance. It
+changes nothing in the build.
 
 ## Labels
 

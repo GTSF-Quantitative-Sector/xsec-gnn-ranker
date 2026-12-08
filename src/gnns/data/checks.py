@@ -3,10 +3,11 @@
 The builds apply uniform rules and stop only on output that would be invalid. Everything a
 person or an agent should look at is listed here instead, in one file,
 `<data_root>/<universe>/checks.csv` (`check, security_id, first, last, detail`), rewritten
-on every run. A reviewer handles each issue with a reviewed row in
-`config/universes/overrides.csv`: an identifier fix, or an `accepted` row (the check's name
-in `value`) marking it looked at and fine, which drops it from later runs. Contract:
-docs/CONTRACTS.md ("Data checks").
+on every run. A reviewer handles each issue with a reviewed row: an identifier fix or
+`switch_ratio` in `config/universes/overrides.csv`, or a row in
+`config/universes/accepted.csv` (`check, security_id, first, last, note`) marking that one
+issue looked at and fine, which drops it from later runs. Contract: docs/CONTRACTS.md
+("Data checks").
 
 Each check is one function of the built data and the cached WRDS extracts returning
 `security_id, first, last, detail`; CHECKS lists them in the order they are reported.
@@ -23,15 +24,15 @@ import polars as pl
 from gnns.config import CONFIG_DIR, ROOT
 from gnns.data import adjustment, membership, security_master, store, universe, universes
 from gnns.data import wrds as wrds_cache
-from gnns.data.security_master import FAR
 
 log = logging.getLogger(__name__)
 COLUMNS = ["check", "security_id", "first", "last", "detail"]
-PRICE_TOLERANCE = 0.02  # a Massive price this far off CRSP's (relative) is listed
+PRICE_TOLERANCE = 0.001  # a Massive price (or adjusted return) this far off CRSP's is listed
 MATCH_TOLERANCES = (0.001, 0.005, 0.02)  # the printed CRSP return match
 STRAY = 1e-4  # a CRSP day factor this far from 1 without a distribution is listed
 ENDING_TYPES = {"SECMRG", "SECEX", "SECMWM"}  # CRSP distribution types that usually end a stock
 EXTRACTS = ["crsp_daily", "crsp_distributions", "crsp_delistings", "ds_constituents"]
+ACCEPTED = "accepted.csv"  # in config/universes/: reviewed issues accepted as they are
 
 
 @dataclass
@@ -69,7 +70,7 @@ def run(cfg: dict) -> Result:
     data = load(root, name, cfg)
     found = pl.concat([fn(data).with_columns(check=pl.lit(n)) for n, _, fn in CHECKS])
     found = found.select(COLUMNS).sort("check", "security_id", "first")
-    accepted = security_master.read_accepted(CONFIG_DIR / "universes" / universe.OVERRIDES)
+    accepted = read_accepted(CONFIG_DIR / "universes" / ACCEPTED)
     issues, n_accepted = drop_accepted(found, accepted)
     counts = pl.DataFrame(
         {
@@ -104,18 +105,44 @@ def load(root: Path, name: str, cfg: dict) -> Data:
     )
 
 
+def read_accepted(path: Path) -> pl.DataFrame:
+    """The reviewed accepted issues (`check, security_id, first, last, note`): one row per
+    issue a reviewer looked at and accepted as it is. Empty if the file is absent."""
+    cols = {
+        "check": pl.String,
+        "security_id": pl.String,
+        "first": pl.Date,
+        "last": pl.Date,
+        "note": pl.String,
+    }
+    if not path.exists():
+        return pl.DataFrame(schema=cols)
+    df = pl.read_csv(path, schema_overrides={c: pl.String for c in cols})
+    if missing := sorted(set(cols) - set(df.columns)):
+        raise ValueError(f"{path}: missing columns {missing}")
+    if unknown := sorted(set(df["check"]) - {n for n, _, _ in CHECKS}):
+        raise ValueError(f"{path}: unknown checks {unknown}")
+    return df.select(
+        "check",
+        "security_id",
+        pl.col("first").str.to_date(),
+        pl.col("last").str.to_date(),
+        "note",
+    )
+
+
 def drop_accepted(issues: pl.DataFrame, accepted: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
-    """Issues not covered by an `accepted` overrides row (same security and check, issue
-    dates inside the row's), and the number dropped per check."""
+    """Issues not covered by an accepted row (same check and security, issue dates inside
+    the row's `first`..`last`), and the number dropped per check."""
     if accepted.is_empty():
         return issues, {}
     covered = (
         issues.with_row_index("_i")
-        .join(accepted, on=["security_id", "check"])
-        .filter(
-            (pl.col("first") >= pl.col("valid_from"))
-            & (pl.col("last") <= pl.col("valid_to").fill_null(FAR))
+        .join(
+            accepted.select("check", "security_id", a_first="first", a_last="last"),
+            on=["security_id", "check"],
         )
+        .filter((pl.col("first") >= pl.col("a_first")) & (pl.col("last") <= pl.col("a_last")))
         .select("_i", "check")
         .unique()
     )

@@ -45,7 +45,7 @@ writes; `build()` writes every universe and source only after all of them valida
   record's delisting return -> prices. No network.
 - `checks.py` (`gnns check-data`): every data check in one place, one output file
   (`<data_root>/<universe>/checks.csv`); the builds write no reports. Issues end in
-  reviewed `overrides.csv` rows (a fix or `accepted`), researched with the `data-issues`
+  reviewed rows: a fix in `overrides.csv`, or one row per issue in `accepted.csv`, researched with the `data-issues`
   skill. New data problems get a uniform rule in the build plus a check here, never a new
   report file or a build-time special case.
 - `restrict.py`: filters a construction applies to the universe table (`universe_filters`

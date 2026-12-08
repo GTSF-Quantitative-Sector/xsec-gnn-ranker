@@ -265,22 +265,24 @@ After each raw build (`gnns build-universe` and `gnns build-data`), run
     gnns check-data
 
 It runs every data check (member sessions without a bar, PERMNO or market cap; CRSP record
-switches; delisting gaps; Massive opens and closes against CRSP's; adjustments against
-CRSP's returns; ...), prints one table of open and accepted issues per check plus how often
+switches; delisting gaps; Massive opens and closes against CRSP's within 0.1%; adjustments
+against CRSP's returns; ...), prints one table of open and accepted issues per check plus how often
 daily returns match CRSP's, and writes the open issues to `<data_root>/sp500/checks.csv`
 (`check, security_id, first, last, detail`). The checks are listed in
 [docs/CONTRACTS.md](docs/CONTRACTS.md), "Data checks".
 
-Each issue ends in a reviewed row in the tracked
-[config/universes/overrides.csv](config/universes/overrides.csv) (`security_id, id_type,
-value, valid_from, valid_to, note`):
+Each issue ends in one reviewed row in a tracked file:
 
-- **a fix:** a row replaces derived identifiers on the dates it covers (an empty `value`
-  removes them); e.g. a `ticker_massive` row for a ticker Datastream's history misses,
-  whose bars the build then fetches. Rerun the builds and `gnns check-data`.
-- **accepted as is:** `id_type` `accepted`, `value` the check's name, dates covering the
-  issue, and a note saying why. It changes nothing in the build and drops the issue from
-  later runs.
+- **a fix,** in [config/universes/overrides.csv](config/universes/overrides.csv)
+  (`security_id, id_type, value, valid_from, valid_to, note`): a row replaces derived
+  identifiers on the dates it covers (an empty `value` removes them); e.g. a
+  `ticker_massive` row for a ticker Datastream's history misses, whose bars the build then
+  fetches. A `switch_ratio` row sets a reorganization's share terms. Rerun the builds and
+  `gnns check-data`.
+- **accepted as is,** in [config/universes/accepted.csv](config/universes/accepted.csv)
+  (`check, security_id, first, last, note`): the issue's own row from `checks.csv` with a
+  note saying what was found and why nothing changes. It changes nothing in the build and
+  drops that one issue from later runs.
 
 In Claude Code, ask for the `data-issues` skill: an agent researches each open issue and
 proposes rows, with evidence, for you to review. To look at a security by hand, print what
