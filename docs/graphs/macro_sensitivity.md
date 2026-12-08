@@ -63,11 +63,12 @@ beyond the supplied macro inputs, not beta signal versus a price-only model.
 - **Beta units (`beta_scale`):** a beta is a return per one-SD factor move, about
   0.001-0.01 (median |beta| 0.0006-0.0038 by factor on the real snapshots), so where it
   reaches the model unranked it is ~100-1000x smaller than every other input, which sits
-  in about [-1, 1]. `raw` (the default) keeps those units; `percent` multiplies beta by
-  100 in `edge_weight`, the edge attribute `beta` and `interaction_*` (medians 0.06-0.38,
-  99th percentiles up to 1.6). The information is identical: ranked `beta_*` /
+  in about [-1, 1]. `raw` (the builder's default) keeps those units; `percent` multiplies
+  beta by 100 in `edge_weight`, the edge attribute `beta` and `interaction_*` (medians
+  0.06-0.38, 99th percentiles up to 1.6). The information is identical: ranked `beta_*` /
   `magnitude_*` node columns ignore a positive constant and are unchanged, so any change in
-  results is due to scale alone.
+  results is due to scale alone. The graph file uses `percent`: at `raw`, `edges` and
+  `interaction_*` had permutation importance ≈ 0 for both models (#22).
 
 ## Data decisions
 
@@ -172,9 +173,26 @@ params in `model_grid`; the Sweep column says which are tuning choices.
 
 ## Status
 
-Integrated into the shared pipeline, with the macro dataset built by `gnns build-data`; no
-real-data training or final holdout evaluation yet. The temporal GATv2+GRU model is not
-yet migrated. Tests (`tests/graphs/test_macro.py`) use synthetic dates, small fold/window
+Integrated into the shared pipeline, with the macro dataset built by `gnns build-data`.
+The temporal GATv2+GRU model is not yet migrated. No final holdout evaluation.
+
+**First real-data experiments (#22): null result for the graph.** Full write-up, tables and
+run ids: [real-data experiments](../research/macro-sensitivity/real-data-experiments.md).
+On the 9 search folds, 3 seeds per arm, decided on validation IC paired by fold:
+
+- Ran: edge modes (magnitude, signed, shuffled, constant) at raw and percent `beta_scale`,
+  a feature ladder (price → + macro state → + exposures → + interactions), a 24-setting
+  sweep (ridge 10/100/1000, window 126/252, hidden 16/32, lr 0.003/0.01) plus ridge
+  3000/5000, and final runs with backtests.
+- Raw betas were invisible to the model; `percent` made `edges` and `interaction_*` matter
+  and raised GATv2 validation IC by +0.019 (CI +0.001 to +0.037). `percent` is frozen.
+- Real edges do not beat shuffled (−0.008, CI −0.037 to +0.021), and GATv2 does not beat
+  the matched MLP in any arm: macro → ETF edges deliver nothing the MLP's node columns
+  lack. Macro state helps both models.
+- The sweep has no robust winner (best setting best in 1 of 9 folds), tuned test IC
+  (GATv2 0.010, MLP 0.014) is below untuned (0.027), and the top-3 backtest at 3 bps
+  matches SPY at best (MLP 2.72, SPY 2.70, GATv2 2.47 growth of $1, 2015-2023).
+- `lag_bars` robustness was skipped: there is no positive result to stress-test. Tests (`tests/graphs/test_macro.py`) use synthetic dates, small fold/window
 settings and generated prices/macros. They check timing, missingness, layout, labels,
 matched feature access, edge controls, level and inversion settings, serialization,
 disjoint batches, finite gradients, shared training, source provenance logging, reports

@@ -207,7 +207,7 @@ def test_constant_edges_are_the_snapshots_mean_edge_in_both_channels(fixture, sc
 def test_percent_scales_edges_and_interactions_only(fixture):
     t = fixture[2][40]
     for mode in ("magnitude", "signed", "shuffled", "constant"):
-        raw = builder(fixture, edge_mode=mode).build(t)
+        raw = builder(fixture, edge_mode=mode, beta_scale="raw").build(t)
         pct = builder(fixture, edge_mode=mode, beta_scale="percent").build(t)
         assert pct.edge_weight == pytest.approx(100 * raw.edge_weight, rel=1e-6)
         assert pct.edge_attr == pytest.approx(100 * raw.edge_attr, rel=1e-6)
@@ -224,7 +224,7 @@ def test_percent_scales_edges_and_interactions_only(fixture):
 
 def test_signed_edges_preserve_sign(fixture):
     t = fixture[2][40]
-    s = builder(fixture, edge_mode="signed").build(t)
+    s = builder(fixture, edge_mode="signed", beta_scale="raw").build(t)
     idx = [s.feature_names.tolist().index(f"beta_{f}") for f in FACTORS]
     assert np.array_equal(s.edge_attr[:, 0], s.x[:3, idx].reshape(-1))
     assert np.array_equal(s.edge_weight, np.abs(s.edge_attr[:, 0]))
