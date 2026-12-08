@@ -70,7 +70,7 @@ Two kinds of row:
 | `member_without_bar` before a security's first bar | a spinoff S&P lists before it trades (Millrose, 2025) | accepted |
 | `permno_gap` | Datastream's CUSIP history has a hole, or a CUSIP change dated more than one session from CRSP's | a `cusip` fix with Datastream's own CUSIP from both sides; else accepted |
 | `member_without_mktcap` | follows a `permno_gap` or a missing CRSP price | fix the PERMNO gap; else accepted |
-| `permno_switch` | a reorganization or exchange: CRSP closes one record and opens another | check the factor against the deal terms (a 1-for-2 exchange is a factor near 0.5); accepted if it matches, else report it |
+| `permno_switch` | a reorganization or exchange: CRSP closes one record and opens another | check the factor against the deal terms (a 1-for-2 exchange is a factor near 0.5) and what a share trading up to the switch got; accepted if it matches. If CRSP's delisting return is another holder's consideration (e.g. prorated cash electors), a `switch_ratio` row (new shares per old, dated the event day) plus an accepted row |
 | `delisting_gap` | Datastream gave the stock a new code (a successor infocode trades on) | a fix linking the successor if it is the same stock; accepted if the gap is genuine and small |
 | `delisting_without_return`, `stopped_without_delisting` | CRSP has no final value, or the bars stop for another reason | find why; accepted with the reason, or a fix if the identity is wrong |
 | `close_vs_crsp`, `open_vs_crsp` | a bad Massive print (it reverses the next day; CRSP's price is inside Massive's high-low range) | accepted, unless many on one security |

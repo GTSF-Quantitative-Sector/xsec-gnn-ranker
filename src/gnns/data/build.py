@@ -54,7 +54,7 @@ def build(cfg: dict) -> list[Path]:
             manifest = {"source": "massive", "universe": name, "tickers": tickers}
             pending.append((root / name / bar, prices, manifest | window | stamp, "prices.parquet"))
             continue
-        b = adjustment.build(name, start, end, root)
+        b = adjustment.build(name, start, end, root, CONFIG_DIR)
         for line in b.summary:
             log.info("%s: %s", name, line)
         manifest = b.manifest | {"universe": name} | window | stamp

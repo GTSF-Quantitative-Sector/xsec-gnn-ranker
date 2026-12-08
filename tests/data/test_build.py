@@ -110,7 +110,7 @@ def _membership_universe(tmp_path, monkeypatch, fail: bool = False):
             manifests={k: {"source": "test"} for k in ("universe", "raw_bars", "delistings")},
         )
 
-    def fake_adjustment(name, start, end, root):
+    def fake_adjustment(name, start, end, root, config_dir):
         if fail:
             raise ValueError("run gnns build-universe first")
         prices = real.with_columns(ticker=pl.lit("7"))

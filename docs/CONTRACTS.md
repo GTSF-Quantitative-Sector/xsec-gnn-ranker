@@ -143,8 +143,11 @@ product's share part.
   books as the old record's delisting) is an event on the security's first bar after the
   old record's last linked day, with the factor `close[next] / (close[last] × (1 +
   delret))` (Massive's unadjusted closes, the old record's delisting return): the return
-  across the switch equals that delisting return, like a split. Without a delisting
-  return or a bar on both sides there is no event.
+  across the switch equals that delisting return, like a split. A reviewed
+  `switch_ratio` overrides row (new shares per old share, dated the event day) replaces
+  the factor with `1 / ratio`, for deals where CRSP's delisting return isn't what a share
+  trading up to the switch received (CRSP books cash electors' prorated consideration).
+  Without either, or without a bar on both sides, there is no event.
 - Listed by `gnns check-data`, never applied: days whose CRSP factor is off 1 by more than
   1e-4 without a distribution, and distributions with no priced CRSP day inside the span.
 - **The data ends at CRSP's last date:** `data.end` may not be later (both builds raise).
@@ -301,7 +304,9 @@ Its rows are `(security_id, id_type, value, valid_from, valid_to, source)`, date
   cover; an empty `value` only removes. A `ticker_massive` override's symbol is also
   fetched. A row with `id_type = accepted` changes nothing in the build: its `value` names
   a `gnns check-data` check, and it marks that check's issues of the security within its
-  dates as reviewed and accepted. The project skill `data-issues` is the procedure for
+  dates as reviewed and accepted. A row with `id_type = switch_ratio` sets a CRSP record
+  switch's terms ("prices.parquet"): `value` is the new shares per old share, `valid_from`
+  the event day. The project skill `data-issues` is the procedure for
   researching issues and proposing rows.
 - Invariants (the build fails, listing violations; messages name securities, types and
   dates, never values): a security has at most one value per `id_type` on any date; a

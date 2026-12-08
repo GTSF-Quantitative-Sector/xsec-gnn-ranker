@@ -247,7 +247,8 @@ def crsp_link_without_data(d: Data) -> pl.DataFrame:
 
 def permno_switch(d: Data) -> pl.DataFrame:
     ids = d.table.select("security_id", "permno", "date")
-    applied = adjustment.switch_events(ids, d.raw, d.ex["crsp_delistings"])
+    ratios = security_master.read_switch_ratios(CONFIG_DIR / "universes" / universe.OVERRIDES)
+    applied = adjustment.switch_events(ids, d.raw, d.ex["crsp_delistings"], ratios)
     every = (
         ids.drop_nulls("permno")
         .sort("security_id", "date")
@@ -256,7 +257,7 @@ def permno_switch(d: Data) -> pl.DataFrame:
         .select("security_id", last="date", old="permno", new="new")
     )
     out = every.join(
-        applied.select("security_id", "last", "date", "factor", "delret"),
+        applied.select("security_id", "last", "date", "factor", "delret", "ratio"),
         on=["security_id", "last"],
         how="left",
     )
@@ -269,6 +270,12 @@ def permno_switch(d: Data) -> pl.DataFrame:
         + pl.col("last").cast(pl.String)
         + pl.when(pl.col("factor").is_null())
         .then(pl.lit(": no factor applied (no CRSP delisting return or no bar on a side)"))
+        .when(pl.col("ratio").is_not_null())
+        .then(
+            pl.lit(": reviewed switch_ratio ")
+            + _fmt(pl.col("ratio"))
+            + pl.lit(" new shares per old")
+        )
         .otherwise(
             pl.lit(": return across it set to the old record's delisting return ")
             + _fmt(pl.col("delret"))

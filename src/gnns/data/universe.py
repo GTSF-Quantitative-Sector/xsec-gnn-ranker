@@ -155,10 +155,10 @@ def fetch_windows_for(
 ) -> pl.DataFrame:
     """(symbol, start, end) for every candidate spelling of each security's Datastream
     tickers, and for every override symbol."""
-    sm = _derive(ex)
+    overrides = security_master.read_overrides(config_dir / "universes" / OVERRIDES)
+    sm = _derive(ex, overrides)
     ids = _securities(ex["ds_constituents"], code, start, end)
     windows = fetch_windows(ticker_windows(sm, ex["ds_names"], ids, start, end))
-    overrides = security_master.read_overrides(config_dir / "universes" / OVERRIDES)
     extra = overrides.filter(pl.col("id_type") == "ticker_massive").select(
         symbol="value",
         start=pl.col("valid_from") - timedelta(FETCH_PAD_DAYS),
@@ -172,9 +172,14 @@ def fetch_windows_for(
     )
 
 
-def _derive(ex: dict[str, pl.DataFrame]) -> pl.DataFrame:
+def _derive(ex: dict[str, pl.DataFrame], overrides: pl.DataFrame | None = None) -> pl.DataFrame:
     return security_master.derive(
-        ex["ds_names"], ex["ds_tickers"], ex["ds_cusips"], ex["crsp_security"], _crsp_last(ex)
+        ex["ds_names"],
+        ex["ds_tickers"],
+        ex["ds_cusips"],
+        ex["crsp_security"],
+        _crsp_last(ex),
+        overrides,
     )
 
 
@@ -198,11 +203,11 @@ def assemble(
     crsp_last = _crsp_last(ex)
     code = spec["list_code"]
     adv_windows = tuple(spec.get("adv_windows", DEFAULT_ADV_WINDOWS))
-    sm = _derive(ex)
+    overrides = security_master.read_overrides(config_dir / "universes" / OVERRIDES)
+    sm = _derive(ex, overrides)
     ids = _securities(ex["ds_constituents"], code, start, end)
     bars = bars.filter(pl.col("date").is_between(start - timedelta(FETCH_PAD_DAYS), end))
     sessions = bars.filter(pl.col("date").is_between(start, end))["date"].unique().sort()
-    overrides = security_master.read_overrides(config_dir / "universes" / OVERRIDES)
     linked = security_master.apply_overrides(sm, overrides)
     ends = crsp_ends(linked, ex["crsp_delistings"], ex["crsp_daily"], crsp_last)
 

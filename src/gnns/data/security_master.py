@@ -35,6 +35,9 @@ ID_TYPES = (
 # An overrides row of this id_type changes nothing in the build: it marks an issue `gnns
 # check-data` lists as reviewed and accepted (`read_accepted`).
 ACCEPTED = "accepted"
+# An overrides row of this id_type sets a CRSP record switch's terms (`read_switch_ratios`).
+SWITCH_RATIO = "switch_ratio"
+NOT_IDENTIFIERS = (ACCEPTED, SWITCH_RATIO)
 # A value of these points to at most one security on any date (company/permco may be shared
 # by share classes; CRSP tickers are reference only).
 UNIQUE = ("cusip", "isin", "permno", "ticker_datastream", "ticker_massive")
@@ -73,6 +76,7 @@ def derive(
     ds_cusips: pl.DataFrame,
     crsp_security: pl.DataFrame,
     crsp_last: date,
+    overrides: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Every derived link except `ticker_massive` (which needs Massive's bars).
 
@@ -80,7 +84,8 @@ def derive(
     - `ticker_datastream`: Datastream's ticker history, cut at the security's Datastream
       delisting date (Datastream leaves a dead security's last ticker open).
     - `permno`, `permco`, `ticker_crsp`: the CRSP security whose 8-character CUSIP matches
-      the security's CUSIP, on the dates both are valid, up to `crsp_last`.
+      the security's CUSIP, on the dates both are valid, up to `crsp_last`. `cusip` rows in
+      `overrides` (`read_overrides`) apply before this link, so a CUSIP fix also fixes it.
     """
     delisted = (
         ds_names.select(security_id=security_ids(pl.col("infocode")), delist=pl.col("delistdate"))
@@ -102,7 +107,9 @@ def derive(
         )
         .drop("delist")
     )
-    cusips = _datastream(ds_cusips, pl.col("cusip").str.slice(0, 8), "cusip")
+    cusips = _datastream(ds_cusips, pl.col("cusip").str.slice(0, 8), "cusip").select(COLUMNS)
+    if overrides is not None:
+        cusips = apply_overrides(cusips, overrides.filter(pl.col("id_type") == "cusip"))
     parts = [
         cusips,
         _datastream(ds_names, pl.col("isin"), "isin"),
@@ -174,9 +181,9 @@ def read_overrides(path: Path) -> pl.DataFrame:
     df = pl.read_csv(path, schema_overrides={c: pl.String for c in OVERRIDE_COLUMNS})
     if missing := sorted(set(OVERRIDE_COLUMNS) - set(df.columns)):
         raise ValueError(f"{path}: missing columns {missing}")
-    if bad := sorted(set(df["id_type"]) - {*ID_TYPES, ACCEPTED}):
-        raise ValueError(f"{path}: unknown id_type {bad}; valid: {[*ID_TYPES, ACCEPTED]}")
-    return df.filter(pl.col("id_type") != ACCEPTED).select(
+    if bad := sorted(set(df["id_type"]) - {*ID_TYPES, *NOT_IDENTIFIERS}):
+        raise ValueError(f"{path}: unknown id_type {bad}; valid: {[*ID_TYPES, *NOT_IDENTIFIERS]}")
+    return df.filter(~pl.col("id_type").is_in(NOT_IDENTIFIERS)).select(
         "security_id",
         "id_type",
         "value",
@@ -205,6 +212,23 @@ def read_accepted(path: Path) -> pl.DataFrame:
         check="value",
         valid_from=pl.col("valid_from").str.to_date(),
         valid_to=pl.col("valid_to").str.to_date(strict=False),
+    )
+
+
+def read_switch_ratios(path: Path) -> pl.DataFrame:
+    """The overrides file's `switch_ratio` rows (`security_id, date, ratio`): for the CRSP
+    record switch whose event falls on `valid_from` (the security's first bar on the new
+    record), the new shares one old share became. It replaces the factor derived from
+    CRSP's delisting return, for deals where that return isn't what a share trading up to
+    the switch received (e.g. CRSP books the prorated consideration of cash electors)."""
+    cols = {"security_id": pl.String, "date": pl.Date, "ratio": pl.Float64}
+    if not path.exists():
+        return pl.DataFrame(schema=cols)
+    df = pl.read_csv(path, schema_overrides={c: pl.String for c in OVERRIDE_COLUMNS})
+    return df.filter(pl.col("id_type") == SWITCH_RATIO).select(
+        "security_id",
+        date=pl.col("valid_from").str.to_date(),
+        ratio=pl.col("value").cast(pl.Float64),
     )
 
 

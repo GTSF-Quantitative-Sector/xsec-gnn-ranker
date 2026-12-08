@@ -14,7 +14,7 @@ from pathlib import Path
 
 import polars as pl
 
-from gnns.data import store, universe, wrds
+from gnns.data import security_master, store, universe, wrds
 
 log = logging.getLogger(__name__)
 EXTRACTS = {
@@ -23,6 +23,7 @@ EXTRACTS = {
     "crsp_delistings": ["permno", "delistingdt", "delret"],
 }
 BAR_COLS = ["open", "high", "low", "close", "volume"]
+EVENT_COLS = ["security_id", "date", "factor", "split_factor"]
 
 
 @dataclass
@@ -32,9 +33,9 @@ class Built:
     summary: list[str] = field(default_factory=list)
 
 
-def build(name: str, start: date, end: date, root: Path) -> Built:
+def build(name: str, start: date, end: date, root: Path, config_dir: Path) -> Built:
     """A membership universe's prices; raises if `gnns build-universe` hasn't built its raw
-    bars for this date range."""
+    bars for this date range. Reads `switch_ratio` rows from the overrides file."""
     ex = load_extracts(root)
     dest = root / name / "raw_bars"
     if not (dest / "manifest.json").exists():
@@ -47,7 +48,8 @@ def build(name: str, start: date, end: date, root: Path) -> Built:
         )
     raw = lf.collect().with_columns(date=pl.col("timestamp").dt.date())
     table, _ = universe.load(root, name)
-    return assemble(raw, table, ex, m["tickers"], start, end)
+    ratios = security_master.read_switch_ratios(config_dir / "universes" / universe.OVERRIDES)
+    return assemble(raw, table, ex, m["tickers"], start, end, ratios)
 
 
 def load_extracts(root: Path) -> dict[str, pl.DataFrame]:
@@ -68,13 +70,14 @@ def assemble(
     tickers: list[str],
     start: date,
     end: date,
+    ratios: pl.DataFrame | None = None,
 ) -> Built:
     crsp_last = ex["crsp_daily"]["dlycaldt"].max()
     assert isinstance(crsp_last, date)
     ids = table.select("security_id", "permno", date=pl.col("timestamp").dt.date())
     links = permno_links(ids)
     dist, _, _ = crsp_events(ex["crsp_distributions"], ex["crsp_daily"], links)
-    switches = switch_events(ids, raw, ex["crsp_delistings"])
+    switches = switch_events(ids, raw, ex["crsp_delistings"], ratios)
     prices = adjust(raw, combine(dist, switches.select(dist.columns)))
     store.validate(prices, tickers, start, end)
     summary = [
@@ -165,14 +168,21 @@ def crsp_events(
     return combine(events), unpriced, stray
 
 
-def switch_events(ids: pl.DataFrame, raw: pl.DataFrame, delistings: pl.DataFrame) -> pl.DataFrame:
+def switch_events(
+    ids: pl.DataFrame,
+    raw: pl.DataFrame,
+    delistings: pl.DataFrame,
+    ratios: pl.DataFrame | None = None,
+) -> pl.DataFrame:
     """A security whose CRSP record (PERMNO) changes, e.g. in a reorganization CRSP books
     as the old record's delisting: one event on its first bar after the old record's last
     linked day, with the factor that makes the return across the switch equal the old
     record's CRSP delisting return, `close[next] / (close[last] × (1 + delret))`, like a
-    split. No event without a delisting return or a bar on both sides (`gnns check-data`
-    lists every switch). Columns: `security_id, date, factor, split_factor` (1), plus
-    `last` (the old record's last linked day), `old`, `new` (PERMNOs) and `delret`."""
+    split. A reviewed `switch_ratio` (`security_id, date, ratio`: new shares per old share,
+    `security_master.read_switch_ratios`) replaces that factor with `1 / ratio`. No event
+    without either, or without a bar on both sides (`gnns check-data` lists every switch).
+    Columns: `security_id, date, factor, split_factor` (1), plus `last` (the old record's
+    last linked day), `old`, `new` (PERMNOs), `delret` and `ratio`."""
     linked = (
         ids.drop_nulls("permno")
         .sort("security_id", "date")
@@ -208,14 +218,20 @@ def switch_events(ids: pl.DataFrame, raw: pl.DataFrame, delistings: pl.DataFrame
             check_sortedness=False,
         )
         .join(dl, on="old", how="left")
-        .with_columns(
-            factor=pl.col("c_next") / (pl.col("c_last") * (1 + pl.col("delret"))),
-            split_factor=pl.lit(1.0),
+    )
+    if ratios is None:
+        ratios = pl.DataFrame(
+            schema={"security_id": pl.String, "date": pl.Date, "ratio": pl.Float64}
         )
+    out = out.join(ratios, on=["security_id", "date"], how="left").with_columns(
+        factor=pl.when(pl.col("ratio").is_not_null())
+        .then(1 / pl.col("ratio"))
+        .otherwise(pl.col("c_next") / (pl.col("c_last") * (1 + pl.col("delret")))),
+        split_factor=pl.lit(1.0),
     )
     ok = pl.col("factor").is_finite() & (pl.col("factor") > 0)
     return out.filter(ok.fill_null(False)).select(
-        "security_id", "date", "factor", "split_factor", "last", "old", "new", "delret"
+        "security_id", "date", "factor", "split_factor", "last", "old", "new", "delret", "ratio"
     )
 
 

@@ -121,6 +121,13 @@ def test_a_crsp_record_switch_makes_the_return_across_it_the_old_records_delisti
     c = out["close"].to_list()
     assert c[2] / c[1] - 1 == pytest.approx(0.04)
     assert c[3] / c[2] - 1 == pytest.approx(53 / 52 - 1)
+    # A reviewed ratio (2 new shares per old) replaces CRSP's delisting return.
+    ratios = pl.DataFrame({"security_id": ["1"], "date": [d[2]], "ratio": [2.0]})
+    sw = adjustment.switch_events(ids, raw, delistings, ratios)
+    assert sw["factor"].to_list() == [pytest.approx(0.5)]
+    out = adjustment.adjust(raw, adjustment.combine(sw.select(*adjustment.EVENT_COLS)))
+    c = out["close"].to_list()
+    assert c[2] / c[1] - 1 == pytest.approx(2 * 52 / 100 - 1)
 
 
 def test_a_distribution_without_a_crsp_day_row_is_reported():
@@ -206,4 +213,4 @@ def test_build_needs_the_universe_build_first(tmp_path, monkeypatch):
         ),
     )
     with pytest.raises(FileNotFoundError, match="run gnns build-universe first"):
-        adjustment.build("u", date(2020, 1, 1), date(2020, 12, 31), tmp_path)
+        adjustment.build("u", date(2020, 1, 1), date(2020, 12, 31), tmp_path, tmp_path)

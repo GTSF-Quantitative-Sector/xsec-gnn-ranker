@@ -153,6 +153,30 @@ def test_overrides_cut_derived_rows_and_an_empty_value_only_removes(tmp_path):
     ]
 
 
+def test_a_cusip_override_also_fixes_the_crsp_link(tmp_path):
+    # Datastream's CUSIP history has a hole; CRSP's security has the same CUSIP throughout.
+    cusips = _dated(
+        [
+            (1.0, date(2019, 1, 1), date(2019, 6, 13), "G9662910"),
+            (1.0, date(2019, 6, 24), OPEN, "G9662910"),
+        ],
+        "cusip",
+    )
+    crsp = _crsp([(7, 70, date(2000, 1, 1), date(9999, 12, 31), "G9662910", "WLTW")])
+    path = tmp_path / "overrides.csv"
+    path.write_text(
+        "security_id,id_type,value,valid_from,valid_to,note\n"
+        "1,cusip,G9662910,2019-06-14,2019-06-23,the hole\n"
+    )
+    sm = smod.derive(
+        _names([]), _dated([], "ticker"), cusips, crsp, CRSP_LAST, smod.read_overrides(path)
+    )
+    permno = _of(sm, "1", "permno")
+    assert permno.select("value", "valid_from", "valid_to").rows() == [
+        ("7", date(2019, 1, 1), CRSP_LAST)
+    ]
+
+
 def test_overrides_reject_unknown_id_types(tmp_path):
     path = tmp_path / "o.csv"
     path.write_text(
