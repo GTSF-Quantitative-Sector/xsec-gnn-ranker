@@ -1,4 +1,4 @@
-"""Price adjustment with CRSP's distribution factors, and the CRSP return check."""
+"""Price adjustment with CRSP's distribution factors and record switches."""
 
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -55,7 +55,8 @@ def test_one_crsp_factor_per_distribution_day_covers_every_kind():
             (10, d[1], "CASHD", 0.0),  # $1 cash dividend: 100 -> 99, return 0
             (10, d[2], "SPLIT", 1.0),  # 2-for-1: 99 -> 49.5, return 0
             (10, d[3], "SECSO", 0.0),  # spinoff: 49.5 -> 42, holder return +1%
-            (10, d[4], "SECMRG", 0.0),  # ends the security: skipped
+            # A merger/exchange type while the stock still trades: an ordinary distribution.
+            (10, d[4], "SECEX", 0.0),
         ]
     )
     daily = _daily(
@@ -64,8 +65,8 @@ def test_one_crsp_factor_per_distribution_day_covers_every_kind():
             (10, d[1], 0.0, 99.0, 100.0),
             (10, d[2], 0.0, 49.5, 99.0),
             (10, d[3], 0.01, 42.0, 49.5),
-            (10, d[4], 0.0, 42.0, 42.0),
-            (10, d[5], 0.0, -21.0, 20.0),  # off 1 with no distribution: reported only
+            (10, d[4], 0.0, 40.0, 42.0),
+            (10, d[5], 0.0, -21.0, 20.0),  # off 1 with no distribution: listed only
         ]
     )
     ev, unpriced, stray = adjustment.crsp_events(dist, daily, LINKS)
@@ -73,9 +74,53 @@ def test_one_crsp_factor_per_distribution_day_covers_every_kind():
         (d[1], pytest.approx(0.99), pytest.approx(1.0)),
         (d[2], pytest.approx(0.5), pytest.approx(0.5)),
         (d[3], pytest.approx(42.0 / (49.5 * 1.01)), pytest.approx(1.0)),
+        (d[4], pytest.approx(40.0 / 42.0), pytest.approx(1.0)),
     ]
     assert unpriced.is_empty()
-    assert stray.rows() == [("1", d[5])]
+    assert stray.select("security_id", "date").rows() == [("1", d[5])]
+
+
+def test_an_ex_date_without_trading_takes_effect_on_the_next_crsp_trading_day():
+    d = _days(date(2012, 10, 26), 6)  # 10-29 and 10-30: the market is closed (Sandy)
+    dist = _dist([(10, d[3], "CDIV", 0.0), (10, d[3], "CDIV", 0.0)])  # two on one day
+    daily = _daily(
+        [
+            (10, d[0], 0.0, 50.0, 50.0),
+            (10, d[5], 0.0, 48.0, 50.0),  # 10-31: the two $1 dividends, return 0
+        ]
+    )
+    ev, unpriced, stray = adjustment.crsp_events(dist, daily, LINKS)
+    # One event on 10-31, CRSP's whole-day factor counted once.
+    assert ev.select("date", "factor").rows() == [(d[5], pytest.approx(48.0 / 50.0))]
+    assert unpriced.is_empty() and stray.is_empty()
+
+
+def test_a_distribution_after_the_link_span_ends_the_stock_and_is_not_applied():
+    d = _days(date(2020, 1, 1), 3)
+    links = LINKS.with_columns(vt=pl.lit(d[1]))
+    dist = _dist([(10, d[2], "SECMRG", 0.0)])  # the merger pays out after the last day
+    daily = _daily([(10, d[1], 0.0, 30.0, 30.0), (10, d[2], 0.0, 0.0, 30.0)])
+    ev, unpriced, _ = adjustment.crsp_events(dist, daily, links)
+    assert ev.is_empty() and unpriced.is_empty()
+
+
+def test_a_crsp_record_switch_makes_the_return_across_it_the_old_records_delisting_return():
+    d = _days(date(2021, 6, 1), 4)
+    ids = pl.DataFrame({"security_id": ["1"] * 4, "date": d, "permno": ["10", "10", "11", "11"]})
+    # Each old share became 2 new shares (price 100 -> 52): CRSP's delisting return +4%.
+    raw = _raw([(d[0], 100.0, 1.0), (d[1], 100.0, 1.0), (d[2], 52.0, 1.0), (d[3], 53.0, 1.0)])
+    delistings = pl.DataFrame(
+        {"permno": [10], "delistingdt": [d[1]], "delret": [0.04]},
+        schema={"permno": pl.Int64, "delistingdt": pl.Date, "delret": pl.Float64},
+    )
+    sw = adjustment.switch_events(ids, raw, delistings)
+    assert sw.select("date", "old", "new").rows() == [(d[2], "10", "11")]
+    out = adjustment.adjust(
+        raw, adjustment.combine(sw.select("security_id", "date", "factor", "split_factor"))
+    )
+    c = out["close"].to_list()
+    assert c[2] / c[1] - 1 == pytest.approx(0.04)
+    assert c[3] / c[2] - 1 == pytest.approx(53 / 52 - 1)
 
 
 def test_a_distribution_without_a_crsp_day_row_is_reported():
@@ -132,18 +177,6 @@ def _prices(rows) -> pl.DataFrame:
         },
         orient="row",
     )
-
-
-def test_crsp_match_compares_member_sessions_only():
-    d = _days(date(2024, 1, 2), 3)
-    prices = _prices([("A", d[0], 100.0), ("A", d[1], 101.0), ("A", d[2], 90.0)])
-    members = pl.DataFrame({"timestamp": prices["timestamp"][:2], "ticker": ["A", "A"]})
-    ids = pl.DataFrame({"security_id": ["A"] * 3, "date": d, "permno": ["5"] * 3})
-    daily = pl.DataFrame({"permno": [5, 5], "dlycaldt": [d[1], d[2]], "dlyret": [0.0101, 0.5]})
-    shares, bad = adjustment.crsp_match(prices, members, ids, daily, CRSP_LAST)
-    assert shares["compared"] == 1.0  # d2 is not a member session
-    assert shares["within_0.001"] == 1.0
-    assert bad.is_empty()
 
 
 def test_permno_links_span_each_permnos_dates():

@@ -32,6 +32,9 @@ ID_TYPES = (
     "ticker_crsp",
     "ticker_massive",
 )
+# An overrides row of this id_type changes nothing in the build: it marks an issue `gnns
+# check-data` lists as reviewed and accepted (`read_accepted`).
+ACCEPTED = "accepted"
 # A value of these points to at most one security on any date (company/permco may be shared
 # by share classes; CRSP tickers are reference only).
 UNIQUE = ("cusip", "isin", "permno", "ticker_datastream", "ticker_massive")
@@ -171,15 +174,37 @@ def read_overrides(path: Path) -> pl.DataFrame:
     df = pl.read_csv(path, schema_overrides={c: pl.String for c in OVERRIDE_COLUMNS})
     if missing := sorted(set(OVERRIDE_COLUMNS) - set(df.columns)):
         raise ValueError(f"{path}: missing columns {missing}")
-    if bad := sorted(set(df["id_type"]) - set(ID_TYPES)):
-        raise ValueError(f"{path}: unknown id_type {bad}; valid: {list(ID_TYPES)}")
-    return df.select(
+    if bad := sorted(set(df["id_type"]) - {*ID_TYPES, ACCEPTED}):
+        raise ValueError(f"{path}: unknown id_type {bad}; valid: {[*ID_TYPES, ACCEPTED]}")
+    return df.filter(pl.col("id_type") != ACCEPTED).select(
         "security_id",
         "id_type",
         "value",
         pl.col("valid_from").str.to_date(),
         pl.col("valid_to").str.to_date(strict=False),
         source=pl.lit("override"),
+    )
+
+
+def read_accepted(path: Path) -> pl.DataFrame:
+    """The overrides file's `accepted` rows (`security_id, check, valid_from, valid_to`):
+    issues `gnns check-data` lists that a reviewer looked at and accepted as they are. The
+    row's `value` names the check; it covers that check's issues of the security that lie
+    within its dates."""
+    cols = {
+        "security_id": pl.String,
+        "check": pl.String,
+        "valid_from": pl.Date,
+        "valid_to": pl.Date,
+    }
+    if not path.exists():
+        return pl.DataFrame(schema=cols)
+    df = pl.read_csv(path, schema_overrides={c: pl.String for c in OVERRIDE_COLUMNS})
+    return df.filter(pl.col("id_type") == ACCEPTED).select(
+        "security_id",
+        check="value",
+        valid_from=pl.col("valid_from").str.to_date(),
+        valid_to=pl.col("valid_to").str.to_date(strict=False),
     )
 
 

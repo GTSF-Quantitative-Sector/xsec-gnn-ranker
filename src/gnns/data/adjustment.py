@@ -2,8 +2,9 @@
 
 Contract: docs/CONTRACTS.md ("prices.parquet"). `gnns build-data` calls `build`, which
 reads the raw bars and universe table `gnns build-universe` wrote (the table gives each
-bar's PERMNO on its date) and the cached CRSP extracts, and returns the prices and review
-reports unwritten. Nothing here touches the network.
+bar's PERMNO on its date) and the cached CRSP extracts, and returns the prices unwritten.
+Problems are listed by `gnns check-data` (`gnns.data.checks`), not here. Nothing here
+touches the network.
 """
 
 import logging
@@ -19,11 +20,8 @@ log = logging.getLogger(__name__)
 EXTRACTS = {
     "crsp_distributions": ["permno", "disexdt", "disdetailtype", "disfacshr"],
     "crsp_daily": ["permno", "dlycaldt", "dlyret", "dlyprc", "dlyprevprc"],
+    "crsp_delistings": ["permno", "delistingdt", "delret"],
 }
-TERMINAL = {"SECMRG", "SECEX", "SECMWM"}  # distributions that end the security
-STRAY = 1e-4  # a CRSP day factor this far from 1 without a distribution is reported
-MATCH_TOLERANCES = (0.001, 0.005, 0.02)
-REPORT_TOLERANCE = 0.02  # CRSP-match rows worse than this are written out
 BAR_COLS = ["open", "high", "low", "close", "volume"]
 
 
@@ -31,19 +29,13 @@ BAR_COLS = ["open", "high", "low", "close", "volume"]
 class Built:
     prices: pl.DataFrame
     manifest: dict  # fields beyond built_at/git_sha
-    reports: dict[str, pl.DataFrame] = field(default_factory=dict)
     summary: list[str] = field(default_factory=list)
 
 
 def build(name: str, start: date, end: date, root: Path) -> Built:
     """A membership universe's prices; raises if `gnns build-universe` hasn't built its raw
     bars for this date range."""
-    ex = {}
-    for n, cols in EXTRACTS.items():
-        df, _ = wrds.load(root, n)
-        if missing := sorted(set(cols) - set(df.columns)):
-            raise ValueError(f"WRDS extract {n} lacks {missing}; re-run gnns fetch-wrds")
-        ex[n] = df
+    ex = load_extracts(root)
     dest = root / name / "raw_bars"
     if not (dest / "manifest.json").exists():
         raise FileNotFoundError(f"{dest} missing; run gnns build-universe first")
@@ -58,6 +50,17 @@ def build(name: str, start: date, end: date, root: Path) -> Built:
     return assemble(raw, table, ex, m["tickers"], start, end)
 
 
+def load_extracts(root: Path) -> dict[str, pl.DataFrame]:
+    """The cached CRSP extracts the adjustment reads; raises if one lacks a column."""
+    ex = {}
+    for n, cols in EXTRACTS.items():
+        df, _ = wrds.load(root, n)
+        if missing := sorted(set(cols) - set(df.columns)):
+            raise ValueError(f"WRDS extract {n} lacks {missing}; re-run gnns fetch-wrds")
+        ex[n] = df
+    return ex
+
+
 def assemble(
     raw: pl.DataFrame,
     table: pl.DataFrame,
@@ -70,30 +73,21 @@ def assemble(
     assert isinstance(crsp_last, date)
     ids = table.select("security_id", "permno", date=pl.col("timestamp").dt.date())
     links = permno_links(ids)
-    events, unpriced, stray = crsp_events(ex["crsp_distributions"], ex["crsp_daily"], links)
-    prices = adjust(raw, events)
+    dist, _, _ = crsp_events(ex["crsp_distributions"], ex["crsp_daily"], links)
+    switches = switch_events(ids, raw, ex["crsp_delistings"])
+    prices = adjust(raw, combine(dist, switches.select(dist.columns)))
     store.validate(prices, tickers, start, end)
-    members = table.filter("member").select("timestamp", ticker="security_id")
-    shares, mismatches = crsp_match(prices, members, ids, ex["crsp_daily"], crsp_last)
-    reports = {
-        "distributions_unpriced": unpriced,
-        "crsp_factor_without_distribution": stray,
-        "crsp_return_mismatches": mismatches,
-    }
     summary = [
-        f"{len(tickers)} securities, {prices.height:,} bars, {events.height:,} CRSP "
-        "distribution days applied",
-        "CRSP match on member sessions: "
-        + ", ".join(f"{k} {v:.4f}" for k, v in shares.items() if k != "compared")
-        + f" of {int(shares['compared']):,}",
+        f"{len(tickers)} securities, {prices.height:,} bars, {dist.height:,} CRSP distribution "
+        f"days and {switches.height} CRSP record switches applied (gnns check-data lists "
+        "anything left over)",
     ]
-    summary += [f"report {k}: {v.height} rows" for k, v in reports.items() if v.height]
     manifest = {
         "source": "massive unadjusted bars x crsp distribution factors",
         "crsp_last": str(crsp_last),
         "tickers": tickers,
     }
-    return Built(prices, manifest, reports, summary)
+    return Built(prices, manifest, summary)
 
 
 def permno_links(ids: pl.DataFrame) -> pl.DataFrame:
@@ -110,56 +104,129 @@ def permno_links(ids: pl.DataFrame) -> pl.DataFrame:
 def crsp_events(
     dist: pl.DataFrame, daily: pl.DataFrame, links: pl.DataFrame
 ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
-    """One row per (security_id, date) with a CRSP distribution ex-date of the PERMNO
-    linked on that date (`permno_links`): `factor`, CRSP's whole day `|price| /
-    (|previous price| × (1 + total return))` (cash and stock dividends, splits, spinoffs
-    and returns of capital alike, and several on one day together), and `split_factor`,
-    the product of `1 / (1 + disfacshr)` over the day's distributions (the share part, for
-    volume).
+    """One row per (security_id, date) on which CRSP distributions take effect:
+    `factor`, CRSP's whole day `|price| / (|previous price| × (1 + total return))` (cash
+    and stock dividends, splits, spinoffs and returns of capital alike, and several on one
+    day together, counted once), and `split_factor`, the product of `1 / (1 + disfacshr)`
+    over the day's distributions (the share part, for volume).
 
-    Distributions that end the security (`SECMRG`, `SECEX`, `SECMWM`) are skipped: its
-    delisting return is the final value. Also returns the distribution days CRSP has no
-    usable day row for, and the linked days whose factor is off 1 by more than STRAY
-    without a distribution (reported, never applied).
+    A distribution counts if its ex-date falls inside the span the security is linked to
+    the PERMNO (`permno_links`): one after the security's last day there is its ending,
+    which the delisting return covers. It takes effect on the PERMNO's first CRSP day with
+    a price on or after the ex-date, so an ex-date on a day without trading (a market
+    closure, a halt) moves to the next trading day.
+
+    Also returns the distributions with no priced CRSP day inside the span
+    (`security_id, date` = ex-date) and every linked CRSP day whose factor isn't 1 with no
+    distribution taking effect (`security_id, date, factor`), both for `gnns check-data`.
     """
-    keep = ~pl.col("disdetailtype").is_in(list(TERMINAL)).fill_null(False)
-    shr = pl.col("disfacshr").fill_null(0.0)
-    per_day = (
-        dist.filter(keep)
-        .with_columns(permno=_permno("permno"), date=pl.col("disexdt"))
-        .group_by("permno", "date")
-        .agg(
-            split_factor=pl.when(1 + shr > 0).then(1 / (1 + shr)).otherwise(1.0).product(),
-        )
-    )
     day = daily.select(
         permno=_permno("permno"),
         date="dlycaldt",
         factor=pl.col("dlyprc").abs() / (pl.col("dlyprevprc").abs() * (1 + pl.col("dlyret"))),
     )
-    ev = (
-        per_day.join(links, on="permno")
-        .filter(pl.col("date").is_between("vf", "vt"))
-        .join(day, on=["permno", "date"], how="left")
-    )
     ok = pl.col("factor").is_finite() & (pl.col("factor") > 0)
-    unpriced = (
-        ev.filter(~ok.fill_null(False)).select("security_id", "date").sort("security_id", "date")
+    priced = day.filter(ok.fill_null(False)).select("permno", eff="date").sort("eff")
+    shr = pl.col("disfacshr").fill_null(0.0)
+    d = (
+        dist.select(
+            permno=_permno("permno"),
+            ex="disexdt",
+            split=pl.when(1 + shr > 0).then(1 / (1 + shr)).otherwise(1.0),
+        )
+        .join(links, on="permno")
+        .filter(pl.col("ex").is_between("vf", "vt"))
+        .sort("ex")
+        .join_asof(
+            priced,
+            left_on="ex",
+            right_on="eff",
+            by="permno",
+            strategy="forward",
+            check_sortedness=False,
+        )
     )
+    good = pl.col("eff").is_not_null() & (pl.col("eff") <= pl.col("vt"))
+    unpriced = d.filter(~good).select("security_id", date="ex").unique().sort("security_id", "date")
     events = (
-        ev.filter(ok)
-        .select("security_id", "date", "factor", "split_factor")
-        .sort("security_id", "date")
+        d.filter(good)
+        .group_by("security_id", "permno", "eff")
+        .agg(split_factor=pl.col("split").product())
+        .join(day.rename({"date": "eff"}), on=["permno", "eff"])
+        .select("security_id", date="eff", factor="factor", split_factor="split_factor")
     )
     stray = (
         day.join(links, on="permno")
-        .filter(pl.col("date").is_between("vf", "vt"))
-        .filter(((pl.col("factor") - 1).abs() > STRAY).fill_null(False))
-        .join(per_day.select("permno", "date"), on=["permno", "date"], how="anti")
-        .select("security_id", "date")
+        .filter(pl.col("date").is_between("vf", "vt") & (pl.col("factor") != 1).fill_null(False))
+        .join(events.select("security_id", "date"), on=["security_id", "date"], how="anti")
+        .select("security_id", "date", "factor")
         .sort("security_id", "date")
     )
-    return events, unpriced, stray
+    return combine(events), unpriced, stray
+
+
+def switch_events(ids: pl.DataFrame, raw: pl.DataFrame, delistings: pl.DataFrame) -> pl.DataFrame:
+    """A security whose CRSP record (PERMNO) changes, e.g. in a reorganization CRSP books
+    as the old record's delisting: one event on its first bar after the old record's last
+    linked day, with the factor that makes the return across the switch equal the old
+    record's CRSP delisting return, `close[next] / (close[last] × (1 + delret))`, like a
+    split. No event without a delisting return or a bar on both sides (`gnns check-data`
+    lists every switch). Columns: `security_id, date, factor, split_factor` (1), plus
+    `last` (the old record's last linked day), `old`, `new` (PERMNOs) and `delret`."""
+    linked = (
+        ids.drop_nulls("permno")
+        .sort("security_id", "date")
+        .with_columns(new=pl.col("permno").shift(-1).over("security_id"))
+        .filter(pl.col("new").is_not_null() & (pl.col("new") != pl.col("permno")))
+        .select("security_id", last="date", old="permno", new="new")
+    )
+    dl = (
+        delistings.select(old=_permno("permno"), dd="delistingdt", delret="delret")
+        .sort("dd")
+        .unique("old", keep="last")
+        .drop("dd")
+    )
+    bars = raw.select("security_id", "date", "close").sort("date")
+    out = (
+        linked.sort("last")
+        .join_asof(
+            bars.rename({"date": "bar_last", "close": "c_last"}),
+            left_on="last",
+            right_on="bar_last",
+            by="security_id",
+            strategy="backward",
+            check_sortedness=False,
+        )
+        .with_columns(after=pl.col("last") + timedelta(days=1))
+        .sort("after")
+        .join_asof(
+            bars.rename({"close": "c_next"}),
+            left_on="after",
+            right_on="date",
+            by="security_id",
+            strategy="forward",
+            check_sortedness=False,
+        )
+        .join(dl, on="old", how="left")
+        .with_columns(
+            factor=pl.col("c_next") / (pl.col("c_last") * (1 + pl.col("delret"))),
+            split_factor=pl.lit(1.0),
+        )
+    )
+    ok = pl.col("factor").is_finite() & (pl.col("factor") > 0)
+    return out.filter(ok.fill_null(False)).select(
+        "security_id", "date", "factor", "split_factor", "last", "old", "new", "delret"
+    )
+
+
+def combine(*events: pl.DataFrame) -> pl.DataFrame:
+    """Event frames (`security_id, date, factor, split_factor`) as one row per day."""
+    return (
+        pl.concat(events)
+        .group_by("security_id", "date")
+        .agg(pl.col("factor").product(), pl.col("split_factor").product())
+        .sort("security_id", "date")
+    )
 
 
 def _permno(col: str) -> pl.Expr:
@@ -199,45 +266,3 @@ def adjust(raw: pl.DataFrame, events: pl.DataFrame) -> pl.DataFrame:
     return out.select("timestamp", pl.col("security_id").alias("ticker"), *BAR_COLS).sort(
         "timestamp", "ticker"
     )
-
-
-def crsp_match(
-    prices: pl.DataFrame,
-    members: pl.DataFrame,
-    ids: pl.DataFrame,
-    daily: pl.DataFrame,
-    crsp_last: date,
-) -> tuple[dict[str, float], pl.DataFrame]:
-    """How often our adjusted close-to-close return matches CRSP's `dlyret` on member
-    sessions CRSP covers (where the security also had a bar the session before), through
-    the PERMNO in `ids` (`security_id, date, permno`). Returns aggregate shares and the
-    rows off by more than REPORT_TOLERANCE."""
-    axis = prices.select(pl.col("timestamp").unique().sort()).with_columns(
-        prev_ts=pl.col("timestamp").shift(1)
-    )
-    p = prices.select("timestamp", "ticker", "close")
-    r = (
-        members.join(axis, on="timestamp")
-        .join(p, on=["timestamp", "ticker"])
-        .join(p.rename({"timestamp": "prev_ts", "close": "prev_close"}), on=["prev_ts", "ticker"])
-        .with_columns(
-            ret=pl.col("close") / pl.col("prev_close") - 1, day=pl.col("timestamp").dt.date()
-        )
-        .filter(pl.col("day") <= crsp_last)
-    )
-    permnos = ids.select(ticker="security_id", day="date", permno="permno")
-    r = (
-        r.join(permnos, on=["ticker", "day"])
-        .join(
-            daily.select(permno=_permno("permno"), day="dlycaldt", crsp_ret="dlyret"),
-            on=["permno", "day"],
-        )
-        .drop_nulls("crsp_ret")
-        .with_columns(diff=(pl.col("ret") - pl.col("crsp_ret")).abs())
-    )
-    shares = {
-        f"within_{t}": r.select((pl.col("diff") <= t).mean()).item() for t in MATCH_TOLERANCES
-    }
-    shares["compared"] = float(r.height)
-    bad = r.filter(pl.col("diff") > REPORT_TOLERANCE).select("ticker", "day", "ret", "crsp_ret")
-    return shares, bad

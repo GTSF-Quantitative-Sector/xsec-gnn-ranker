@@ -217,11 +217,12 @@ They are validated together with the universes, so a failure in either writes no
 
 #### The sp500 universe
 
-Three commands, each run once and stored (rerun only to change the data):
+Three commands, each run once and stored (rerun only to change the data), then a check:
 
     gnns fetch-wrds       # WRDS extracts -> <data_root>/wrds/ (about 30 s, one Duo approval)
     gnns build-universe   # universe table, raw bars, delistings (about 1 min, Massive)
     gnns build-data       # adjusted prices, plus the other universes (seconds for sp500)
+    gnns check-data       # every data check -> <data_root>/sp500/checks.csv (see below)
 
 `gnns build-universe` builds the **universe table**, `<data_root>/sp500/universe/`: one row
 per security per session it trades, for every security on Datastream's month-end S&P 500
@@ -237,17 +238,13 @@ Datastream and CRSP tickers; CUSIP, ISIN, company, PERMNO, PERMCO), the list in 
 - `<data_root>/sp500/raw_bars/`: Massive's unadjusted daily OHLCV and VWAP of every
   security, fetched by the ticker it had on each date, ending at a delisted security's last
   CRSP trading day;
-- `<data_root>/sp500/delistings/`: CRSP's delisting return of each security that stops;
-- `<data_root>/sp500/reports/universe/*.csv`: review reports (symbol and bar gaps, bars cut
-  after a delisting, sessions without a PERMNO or a market cap, ...).
-
-Review reports are for a person (the CRSP-based ones especially; see "WRDS access"); they
-live under `data/`, which git ignores, and each build replaces its own.
+- `<data_root>/sp500/delistings/`: each delisted security's final value, as a return from
+  its last Massive close (CRSP's last price × (1 + CRSP's delisting return)).
 
 `gnns build-data` then adjusts the raw bars with CRSP's factor on every CRSP distribution
-date (dividends, splits, spinoffs alike) into `<data_root>/sp500/1d/`, and writes
-`<data_root>/sp500/reports/prices/*.csv` (including how often daily returns match CRSP's).
-The data ends at CRSP's last date (2025-12-31 now): both commands refuse a later `data.end`.
+date (dividends, splits, spinoffs alike, and a CRSP record switch in a reorganization) into
+`<data_root>/sp500/1d/`. The data ends at CRSP's last date (2025-12-31 now): both commands
+refuse a later `data.end`.
 
 A construction's nodes are the members; its graph file narrows them with
 `universe_filters`, applied in order (`gnns.data.restrict`):
@@ -258,20 +255,38 @@ A construction's nodes are the members; its graph file narrows them with
       - top_n: {by: mktcap, n: 100}           # any column: adv_20, adv_63, mktcap, ...
 
 Rules: [docs/CONTRACTS.md](docs/CONTRACTS.md), "Membership universes" and "Identifiers".
-`gnns build-universe` fails, listing the securities, if the identifiers break an invariant
-(a ticker shared by two securities on a date) or a member has more than 5 sessions in a row
-without a Massive symbol. Fix those, and anything a report shows, in the reviewed, tracked
-[config/universes/overrides.csv](config/universes/overrides.csv): `security_id, id_type,
-value, valid_from, valid_to, note` replaces derived identifiers on the dates it covers (an
-empty `value` removes them); e.g. a `ticker_massive` row for a ticker Datastream's history
-misses, whose bars the build then fetches. Then rerun `gnns build-universe` and
-`gnns build-data`. To check a candidate fix, print what Datastream and Massive say about
-the security (no CRSP values):
+`gnns build-universe` fails, listing the securities, only if the identifiers break an
+invariant (a ticker shared by two securities on a date).
+
+### Check the built data
+
+After each raw build (`gnns build-universe` and `gnns build-data`), run
+
+    gnns check-data
+
+It runs every data check (member sessions without a bar, PERMNO or market cap; CRSP record
+switches; delisting gaps; Massive opens and closes against CRSP's; adjustments against
+CRSP's returns; ...), prints one table of open and accepted issues per check plus how often
+daily returns match CRSP's, and writes the open issues to `<data_root>/sp500/checks.csv`
+(`check, security_id, first, last, detail`). The checks are listed in
+[docs/CONTRACTS.md](docs/CONTRACTS.md), "Data checks".
+
+Each issue ends in a reviewed row in the tracked
+[config/universes/overrides.csv](config/universes/overrides.csv) (`security_id, id_type,
+value, valid_from, valid_to, note`):
+
+- **a fix:** a row replaces derived identifiers on the dates it covers (an empty `value`
+  removes them); e.g. a `ticker_massive` row for a ticker Datastream's history misses,
+  whose bars the build then fetches. Rerun the builds and `gnns check-data`.
+- **accepted as is:** `id_type` `accepted`, `value` the check's name, dates covering the
+  issue, and a note saying why. It changes nothing in the build and drops the issue from
+  later runs.
+
+In Claude Code, ask for the `data-issues` skill: an agent researches each open issue and
+proposes rows, with evidence, for you to review. To look at a security by hand, print what
+Datastream and Massive say about it:
 
     python scripts/override_evidence.py 39979 --symbols JAVA --start 2010-01-01 --end 2010-02-15
-
-In Claude Code, ask for the `universe-overrides` skill: it researches each reported problem
-with that script and proposes override rows, with evidence, for you to review.
 
 Every dataset, including a construction's extra sources, is a folder with its data file and
 one `manifest.json` (source, file, rows, sha256, build time, git SHA). **Datasets built

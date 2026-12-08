@@ -80,8 +80,7 @@ construction.
     data/<universe>/delistings/       # membership universes only
       delistings.parquet
       manifest.json
-    data/<universe>/reports/universe/ # membership universes only: review reports (CSV)
-    data/<universe>/reports/prices/
+    data/<universe>/checks.csv        # membership universes only: gnns check-data's open issues
     data/wrds/<extract>/              # raw WRDS extracts the datasets above are built from
       <extract>.parquet
       manifest.json
@@ -90,9 +89,9 @@ WRDS extracts are written only by `gnns fetch-wrds`, which connects to WRDS (and
 for a Duo approval). `gnns build-universe` builds a membership universe's table, raw bars
 and delistings from them and Massive; `gnns build-data` adjusts the
 raw bars into prices. Neither connects to WRDS. Extracts and everything built from them
-stay under `data/` and are never committed. Both builds also write review reports, one CSV
-per check that found rows (each build replaces its own); they fail nothing, and what they
-find is fixed in the reviewed override file below.
+stay under `data/` and are never committed. The builds apply uniform rules and fail only on
+output that would be invalid; everything else to look at is listed by `gnns check-data`
+("Data checks"), and fixed or accepted in the reviewed overrides file ("Identifiers").
 
 A construction-specific source is a folder under the data root, named in its graph file's
 `sources:` (e.g. `data/macro/` with `macro.parquet` and `manifest.json`). A source whose
@@ -129,22 +128,30 @@ unadjusted daily bars, fetched for the ticker valid on each date) × the product
 factors of every later distribution day of the security. Volume is divided by the same
 product's share part.
 
-- **A distribution day** is an ex-date in CRSP's `stkdistributions` of the PERMNO the
-  universe table gives the security on that date (between its first and last row with
-  that PERMNO). Its factor is CRSP's for the whole day,
-  `abs(price) / (abs(previous price) × (1 + total return))`. That one formula covers cash and
-  stock dividends, splits, spinoffs and returns of capital, and several on one day
-  together. Its share part is the product of `1 / (1 + disfacshr)` over the day's
-  distributions.
-- Distributions that end the security (`SECMRG`, `SECEX`, `SECMWM`) are skipped: its
-  delisting return is the final value.
-- Reported, never applied: days whose CRSP factor is off 1 by more than 1e-4 without a
-  distribution, and distribution days CRSP has no usable day row for.
+- **A distribution** in CRSP's `stkdistributions` counts if its ex-date falls inside the
+  span the universe table links the security to that PERMNO (its first to last row with
+  it), whatever its type. One after that span is the stock's ending (a merger's payout),
+  which its delisting return covers.
+- **It takes effect** on the PERMNO's first CRSP day with a price on or after the ex-date,
+  so an ex-date on a day without trading (a market closure such as 2012-10-29, a halt)
+  moves to the next trading day. The day's factor is CRSP's for the whole day,
+  `abs(price) / (abs(previous price) × (1 + total return))`, counted once however many
+  distributions take effect that day. That one formula covers cash and stock dividends,
+  splits, spinoffs and returns of capital. Its share part is the product of
+  `1 / (1 + disfacshr)` over those distributions.
+- **A CRSP record switch** (the security's PERMNO changes, e.g. in a reorganization CRSP
+  books as the old record's delisting) is an event on the security's first bar after the
+  old record's last linked day, with the factor `close[next] / (close[last] × (1 +
+  delret))` (Massive's unadjusted closes, the old record's delisting return): the return
+  across the switch equals that delisting return, like a split. Without a delisting
+  return or a bar on both sides there is no event.
+- Listed by `gnns check-data`, never applied: days whose CRSP factor is off 1 by more than
+  1e-4 without a distribution, and distributions with no priced CRSP day inside the span.
 - **The data ends at CRSP's last date:** `data.end` may not be later (both builds raise).
   Extending past it is issue #24.
-- The build reports, for every member session, the share of days on which the adjusted
-  close-to-close return matches CRSP's `dlyret` within a tolerance, and lists the
-  security-days that don't (an aggregate check; it fails nothing).
+- `gnns check-data` prints the share of member sessions on which the adjusted close-to-close
+  return matches CRSP's `dlyret`, and lists the ones off by more than 2% that a bad Massive
+  close doesn't explain.
 
 **Missing bars** are absent rows, not NaN rows. Consumers that need a dense
 bar-axis × ticker matrix pivot and get NaN where a ticker has no bar.
@@ -182,14 +189,11 @@ nothing changed is not one, and membership carries over it. Every share class on
 a member; narrowing to one class per company is a restriction (below).
 
 - A list entry the source gives no identity (no ticker and no CUSIP on any date, e.g.
-  Datastream's "APARTMENT INV. & MAN. PLACEHOLDER") is not a security: it is dropped and
-  reported.
+  Datastream's "APARTMENT INV. & MAN. PLACEHOLDER") is not a security: it is dropped
+  (`gnns check-data` lists list entries missing from the table).
 - Invariants (`gnns build-universe` fails, listing violations): one security's membership
-  intervals don't overlap and each ends after it starts; every member session on which
-  Datastream still gives the security a ticker, up to its last CRSP trading day if CRSP
-  delists it (later OTC trading is covered by the delisting return), has a
-  `ticker_massive`, except holes of at most 5 sessions in a row (as around a seizure or a
-  ticker change), which are reported.
+  intervals don't overlap and each ends after it starts. Member sessions without a Massive
+  symbol or bar are listed by `gnns check-data`.
 
 ### universe.parquet
 
@@ -207,10 +211,10 @@ members only.
 | `security_id` | `string` | Datastream infocode |
 | `list_date` | `date` | the latest list on or before the session (the one membership follows) |
 | `member` | `bool` | a member at the session (rules above) |
-| `ticker_massive`, `ticker_datastream`, `ticker_crsp`, `cusip`, `isin`, `company`, `permno`, `permco` | `string`, nullable | the value valid on the session's date ("Identifiers") |
+| `ticker_massive`, `ticker_datastream`, `ticker_crsp`, `cusip`, `isin`, `company`, `permno`, `permco` | `string`, nullable | the value valid on the session's date ("Identifiers"). A single row without a `permno` between two rows with the same one gets that `permno`, `permco` and `ticker_crsp`: Datastream and CRSP date a CUSIP change one session apart |
 | `dollar_volume` | `float64`, nullable | Massive VWAP × volume of the session's unadjusted bar (close × volume where Massive has no VWAP); null without a bar |
 | `adv_<w>` | `float64` | mean `dollar_volume` over the security's last `w` bars up to and including the session (fewer at the start of its history in the dataset); on a session without a bar, the last bar's value |
-| `mktcap` | `float64`, nullable | CRSP `dlycap` summed over every security of the PERMCO CRSP prices that day, in dollars: the company's market cap, the same on each of its share classes |
+| `mktcap` | `float64`, nullable | CRSP `dlycap` summed over every security of the PERMCO CRSP prices that day, in dollars: the company's market cap, the same on each of its share classes. On a session without a bar (a halt), the last bar's value; never filled from a later day |
 
 Manifest fields: `universe`, `list_code`, `first_list`, `last_list` (ISO dates),
 `list_dates` (count), `adv_windows`, `securities` (count), `start`, `end`, `crsp_last`.
@@ -220,23 +224,34 @@ Manifest fields: `universe`, `list_code`, `first_list`, `last_list` (ISO dates),
 `(timestamp, security_id, open, high, low, close, volume, vwap)`: Massive's unadjusted
 daily bars, one per security per session in `[start, end]`, fetched under the table's
 `ticker_massive` on that date (`vwap` nullable). Bars breaking the OHLC invariants are
-dropped and reported. A delisted security's bars end at its last CRSP trading day (below);
-later bars, e.g. OTC trading under a `Q` ticker, are dropped and reported. Manifest fields:
-`universe`, `start`, `end`, `crsp_last`, `tickers`.
+dropped and named in the manifest's `invalid_bars_dropped` (`"<security_id> <date>"`). A
+delisted security's bars end at its last CRSP trading day (below); later bars, e.g. OTC
+trading under a `Q` ticker, are dropped. Manifest fields: `universe`, `start`, `end`,
+`crsp_last`, `tickers`, `invalid_bars_dropped`.
 
 ### delistings.parquet
 
 One row per security whose final PERMNO (the last one linked) CRSP delists by its last date
-with a delisting return.
+with a final value.
 
 | Column | Arrow type | Notes |
 | :-- | :-- | :-- |
 | `ticker` | `string` | the security's node key (`security_id`) |
-| `last_bar` | `timestamp[us, America/New_York]` | its last bar: at most its last CRSP trading day (the PERMNO's last daily row with a price that is not a delisting record) |
-| `delret` | `float64` | CRSP's return from that day's price to the final value |
+| `last_bar` | `timestamp[us, America/New_York]` | its last Massive bar: at most its last CRSP trading day (the PERMNO's last daily row with a price that is not a delisting record) |
+| `delret` | `float64` | the return from that bar's close to the final value |
 
-A security whose bars stop without such a return gets no row and is reported; its labels
-across the stop stay missing. Manifest fields: `universe`, `crsp_last` (ISO date).
+- **Final value** = CRSP's price on its last trading day × (1 + CRSP's delisting return).
+  Where CRSP gives no delisting return but prices its delisting record (`dlydelflg = Y`),
+  the return is that price over the last-day price, minus 1, the way CRSP computes it for
+  such delistings. Without either there is no row; its labels across the stop stay missing.
+- **Massive is the only price source for trading:** when Massive's bars stop before CRSP's
+  last trading day, the position can't be traded after the last bar, and the move from
+  that close to CRSP's last price is part of what it ends up worth. A Datastream ticker
+  that ends up to 7 days before CRSP's last trading day is extended to it, so Massive's
+  bar on that day is used when it exists. `gnns check-data` lists gaps of more than one
+  session for review.
+
+Manifest fields: `universe`, `crsp_last` (ISO date).
 
 ### Restrictions
 
@@ -284,12 +299,16 @@ Its rows are `(security_id, id_type, value, valid_from, valid_to, source)`, date
   `config/universes/overrides.csv` (`security_id, id_type, value, valid_from, valid_to,
   note`) replace derived rows for the same `security_id` and `id_type` on the dates they
   cover; an empty `value` only removes. A `ticker_massive` override's symbol is also
-  fetched. The project skill `universe-overrides` is the procedure for proposing rows.
+  fetched. A row with `id_type = accepted` changes nothing in the build: its `value` names
+  a `gnns check-data` check, and it marks that check's issues of the security within its
+  dates as reviewed and accepted. The project skill `data-issues` is the procedure for
+  researching issues and proposing rows.
 - Invariants (the build fails, listing violations; messages name securities, types and
   dates, never values): a security has at most one value per `id_type` on any date; a
   `cusip`, `isin`, `permno` or ticker value points to at most one security on any date
-  (`company` and `permco` may be shared by several securities). Sessions without a
-  `permno` are reported (they get no CRSP factor, delisting return or market cap).
+  (`company` and `permco` may be shared by several securities). Member sessions without a
+  `permno` (after the one-row bridge in "universe.parquet") are listed by `gnns
+  check-data`; they get no CRSP market cap.
 - Identifier history is used only to locate data, never as a model input, so using a later
   rename to find earlier bars reveals nothing about returns.
 
@@ -346,6 +365,36 @@ was opened (not re-read later), as `manifest_<name>.json`: `gnns train` logs `pr
 each of the builder's sources; `gnns sweep` logs the same on every child run and on its
 parent run; `gnns backtest` logs `backtest/manifest_benchmarks.json`.
 
+## Data checks
+
+`gnns check-data` (`gnns.data.checks`) runs every check on the built membership universe
+and the cached WRDS extracts, prints a table (check, open issues, accepted issues) and the
+CRSP return match, and writes the open issues to `data/<universe>/checks.csv`
+(`check, security_id, first, last, detail`), replacing the last run's. Run it after each
+raw build. Checks cover member sessions from `data.start` unless noted; prices are
+compared within 2%.
+
+| Check | Lists |
+| :-- | :-- |
+| `member_without_bar` | member sessions with no Massive bar (a halt, or no symbol) |
+| `permno_gap` | member sessions with no PERMNO |
+| `member_without_mktcap` | member sessions with no market cap |
+| `crsp_link_without_data` | member sessions linked to a PERMNO CRSP has no row for |
+| `permno_switch` | every CRSP record switch inside one security, with its factor (any date) |
+| `delisting_gap` | a last Massive bar more than one session before CRSP's last trading day |
+| `delisting_without_return` | CRSP delistings with no final value |
+| `stopped_without_delisting` | securities whose bars stop with no delisting while a member in their last `horizon_bars + 1` rows |
+| `close_vs_crsp`, `open_vs_crsp` | member sessions whose Massive close/open is off CRSP's `dlyclose`/`dlyopen` |
+| `adjustment_vs_crsp` | adjusted returns off CRSP's `dlyret` on days neither close is off |
+| `distribution_unapplied` | distributions with no priced CRSP day inside the link span |
+| `factor_without_distribution` | linked CRSP days whose factor is off 1 by more than 1e-4 with no distribution |
+| `ending_type_distribution` | merger/exchange-type distributions applied because the stock still trades |
+| `invalid_bars_dropped` | Massive bars dropped as invalid (from the raw bars' manifest) |
+| `list_entry_not_in_universe` | S&P list entries whose security isn't in the table |
+
+Each issue is reviewed (the `data-issues` skill): fixed by an identifier override, or
+accepted by an `accepted` overrides row, which drops it from later runs.
+
 ## Labels
 
 `forward_returns(prices, horizon_bars, delistings=None)` returns
@@ -366,8 +415,11 @@ Training passes the universe's `delistings.parquet` when it has one
   `fwd_return = close[j] / open[i+1] - 1` with `j` the last bar in `i+1 .. i+h`. That's
   the value held when the exit was due, so the label reads no bar after `i+1+h`, and
   `label_end` is unchanged.
-- A missing entry bar, or a ticker that stops without a delisting record, gives no row;
-  such nodes are left out of the loss and IC.
+- **Missing entry bar** (an all-day halt on bar `i+1`): the entry is the first open in
+  `i+1 .. i+h`, the first price it can be bought at, and the exit stays `open[i+1+h]`, so
+  `label_end` is unchanged. With no open there, no row.
+- A ticker that stops without a delisting record gives no row; such nodes are left out of
+  the loss and IC.
 - **Predictions** (`predictions_<model>.parquet`) hold every ranked (`target_mask`) node at
   every date whose label window is complete, with a null `fwd_return` where the node has
   no label; dates in the last `horizon_bars + 1` bars give no rows. Every metric drops the

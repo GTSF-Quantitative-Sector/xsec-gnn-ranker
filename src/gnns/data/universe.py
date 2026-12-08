@@ -36,11 +36,11 @@ EXTRACTS = {
     "crsp_security": ["permno", "permco", "secinfostartdt", "secinfoenddt", "cusip", "ticker"],
     "crsp_delistings": ["permno", "delistingdt", "delret"],
     "crsp_daily": ["permno", "permco", "dlycaldt", "dlyprc", "dlycap", "dlydelflg"],
+    # dlyopen/dlyclose are read by gnns check-data (gnns.data.checks), not by this build.
 }
 FETCH_PAD_DAYS = 10  # extra days of bars around each symbol's window
 BOUNDARY_DAYS = 7  # around a ticker change, the neighbouring symbol may carry the bars
 MAX_SEAM = 0.2  # a borrowed symbol's close must be within this |log move| of the last close
-MAX_SYMBOL_GAP = 5  # member sessions in a row without a symbol before the build fails
 WORKERS = 8
 CLASS_MARK = re.compile(r"'[A-Z]'")  # Datastream marks share classes like ALPHABET 'A'
 BAR_COLS = ["open", "high", "low", "close", "volume", "vwap"]
@@ -67,7 +67,6 @@ class Built:
     raw_bars: pl.DataFrame
     delistings: pl.DataFrame
     manifests: dict[str, dict]  # dataset -> manifest fields beyond built_at/git_sha
-    reports: dict[str, pl.DataFrame] = field(default_factory=dict)
     summary: list[str] = field(default_factory=list)
 
 
@@ -113,8 +112,8 @@ def mask(root: Path, name: str, filters: list[dict] | None = None) -> pl.DataFra
 
 
 def build(universe: str, spec: dict, start: date, end: date, root: Path, config_dir: Path) -> Built:
-    """Assemble a Datastream membership universe; raises listing every fatal problem
-    (security-master or membership invariants, members without a Massive symbol)."""
+    """Assemble a Datastream membership universe; raises listing every broken
+    security-master or membership invariant. Everything else is for `gnns check-data`."""
     ex = load_extracts(root, start)
     crsp_last = _crsp_last(ex)
     if end > crsp_last:
@@ -196,7 +195,6 @@ def assemble(
 ) -> Built:
     """The universe's datasets from the extracts and Massive's unadjusted `bars`
     (`symbol, date, timestamp, open, high, low, close, volume, vwap`)."""
-    reports: dict[str, pl.DataFrame] = {}
     crsp_last = _crsp_last(ex)
     code = spec["list_code"]
     adv_windows = tuple(spec.get("adv_windows", DEFAULT_ADV_WINDOWS))
@@ -204,15 +202,14 @@ def assemble(
     ids = _securities(ex["ds_constituents"], code, start, end)
     bars = bars.filter(pl.col("date").is_between(start - timedelta(FETCH_PAD_DAYS), end))
     sessions = bars.filter(pl.col("date").is_between(start, end))["date"].unique().sort()
+    overrides = security_master.read_overrides(config_dir / "universes" / OVERRIDES)
+    linked = security_master.apply_overrides(sm, overrides)
+    ends = crsp_ends(linked, ex["crsp_delistings"], ex["crsp_daily"], crsp_last)
 
     # Symbols: Datastream ticker intervals -> Massive symbols -> one symbol per session.
     tw = ticker_windows(sm, ex["ds_names"], ids, start, end)
-    chosen = choose_symbols(tw, bars)
-    reports["ticker_intervals_without_bars"] = chosen.filter(pl.col("symbol").is_null()).select(
-        "security_id", "ticker", "vf", "vt"
-    )
+    chosen = extend_to_crsp_end(choose_symbols(tw, bars), ends)
     sm = pl.concat([sm, runs(assign_symbols(chosen, bars, sessions))])
-    overrides = security_master.read_overrides(config_dir / "universes" / OVERRIDES)
     sm = security_master.apply_overrides(sm, overrides).sort("security_id", "id_type", "valid_from")
     if problems := security_master.violations(sm.filter(pl.col("security_id").is_in(ids))):
         raise ValueError(_listing("identifier invariants broken", problems))
@@ -220,14 +217,9 @@ def assemble(
     # Raw bars: one per (security, session), invalid ones dropped, cut at CRSP's delisting.
     used = sessions_for(sm.filter(pl.col("security_id").is_in(ids)), sessions)
     raw = used.join(bars, on=["symbol", "date"])
-    reports["invalid_bars_dropped"] = raw.filter(bad_bars()).select(
-        "security_id", "date", "symbol", *BAR_COLS[:5]
-    )
+    invalid = raw.filter(bad_bars()).select("security_id", "date").sort("security_id", "date")
     raw = raw.filter(~bad_bars())
-    ends, no_return = crsp_ends(sm, ex["crsp_delistings"], ex["crsp_daily"], crsp_last)
-    raw, after = cut_at_delisting(raw, ends)
-    reports["bars_after_crsp_delisting"] = after
-    reports["delistings_without_return"] = no_return
+    raw, _ = cut_at_delisting(raw, ends)
 
     # Membership: per-list members (placeholders dropped) -> intervals -> member sessions.
     per_list = membership.list_members(ex["ds_constituents"], code, start, end)
@@ -238,29 +230,11 @@ def assemble(
     # placeholder line (e.g. "APARTMENT INV. & MAN. PLACEHOLDER"), not a security.
     known = sm.filter(pl.col("id_type").is_in(["ticker_datastream", "cusip"]))["security_id"]
     placeholders = per_list.filter(~pl.col("security_id").is_in(known.unique().implode()))
-    reports["placeholder_list_entries"] = placeholders.group_by("security_id").agg(
-        lists=pl.len(), first=pl.col("list_date").min(), last=pl.col("list_date").max()
-    )
     per_list = per_list.join(placeholders, on=["list_date", "security_id"], how="anti")
     iv = membership.intervals(per_list, all_lists)
     if problems := membership.violations(iv):
         raise ValueError(_listing("membership invariants broken", problems))
     members = member_sessions(iv, sessions)
-
-    gaps = symbol_gaps(members, used, sm, sessions, ends)
-    reports["member_sessions_without_symbol"] = gaps
-    if (fatal := gaps.filter(pl.col("sessions") > MAX_SYMBOL_GAP)).height:
-        raise ValueError(
-            _listing(
-                "member sessions without a Massive symbol (add ticker_massive rows to "
-                "config/universes/overrides.csv)",
-                [
-                    f"security {r['security_id']}: {r['sessions']} sessions "
-                    f"{r['first']}..{r['last']}"
-                    for r in fatal.iter_rows(named=True)
-                ],
-            )
-        )
 
     # The table: every session a security has a bar, member or not (feature lookbacks and
     # labels read bars outside membership), plus member sessions without a bar up to its
@@ -268,9 +242,6 @@ def assemble(
     last_bar = raw.group_by("security_id").agg(last=pl.col("date").max())
     members = members.join(last_bar, on="security_id").filter(pl.col("date") <= pl.col("last"))
     keys = ["security_id", "date"]
-    reports["member_sessions_without_bar"] = _runs_per_security(
-        members.join(raw.select(keys), on=keys, how="anti")
-    )
     rows = (
         pl.concat([raw.select("timestamp", *keys), members.select("timestamp", *keys)])
         .unique(keys)
@@ -286,27 +257,14 @@ def assemble(
     )
     for id_type in ID_COLUMNS:
         rows = security_master.attach(rows, sm, id_type, key="security_id", date="date")
-    reports["sessions_without_permno"] = _runs_per_security(rows.filter(pl.col("permno").is_null()))
+    rows = bridge_permno(rows)
     rows = rows.join(liquidity(raw, adv_windows), on=keys, how="left")
     rows = _carry_adv(rows, raw, adv_windows)
     rows = rows.join(market_caps(ex["crsp_daily"]), on=["permco", "date"], how="left")
-    reports["member_sessions_without_mktcap"] = _runs_per_security(
-        rows.filter(pl.col("member") & pl.col("mktcap").is_null())
-    )
+    rows = carry_mktcap(rows, raw)
     table = rows.select(list(schema(adv_windows))).sort("timestamp", "security_id")
 
-    # Delistings: the CRSP return of every security cut at its delisting.
-    final = raw.sort("date").group_by("security_id").agg(last_bar=pl.col("timestamp").last())
-    dl = (
-        ends.drop_nulls("delret")
-        .join(final, on="security_id")
-        .select(ticker="security_id", last_bar="last_bar", delret="delret")
-        .sort("ticker")
-    )
-    last_session = sessions.max()
-    stopped = final.filter(pl.col("last_bar").dt.date() < last_session)
-    reports["stopped_without_crsp_delisting"] = stopped.join(ends, on="security_id", how="anti")
-
+    dl = delistings(ends, raw)
     raw_out = raw.select("timestamp", "security_id", *BAR_COLS).sort("timestamp", "security_id")
     tickers = sorted(raw_out["security_id"].unique())
     list_dates = per_list["list_date"].unique().sort()
@@ -316,9 +274,8 @@ def assemble(
         f"{table['member'].sum():,} member sessions "
         f"over {len(list_dates)} lists ({list_dates.min()} .. {list_dates.max()}), "
         f"{per_day.min()}-{per_day.max()} members per session (all share classes)",
-        f"delistings: {dl.height} with a CRSP return",
+        f"delistings: {dl.height} with a final value; run gnns check-data next",
     ]
-    summary += [f"report {k}: {v.height} rows" for k, v in reports.items() if v.height]
     window = {"start": str(start), "end": str(end), "crsp_last": str(crsp_last)}
     manifests = {
         "universe": {
@@ -337,15 +294,17 @@ def assemble(
             "source": "massive unadjusted daily bars",
             "universe": universe,
             "tickers": tickers,
+            # Bars breaking the OHLC invariants, dropped (gnns check-data lists them).
+            "invalid_bars_dropped": [f"{r[0]} {r[1]}" for r in invalid.iter_rows()],
         }
         | window,
         "delistings": {
-            "source": "crsp stkdelists",
+            "source": "crsp stkdelists and dsf_v2, re-based to the last massive close",
             "universe": universe,
             "crsp_last": str(crsp_last),
         },
     }
-    return Built(table, raw_out, dl, manifests, reports, summary)
+    return Built(table, raw_out, dl, manifests, summary)
 
 
 # --- Massive --------------------------------------------------------------------------------
@@ -461,6 +420,25 @@ def choose_symbols(tw: pl.DataFrame, bars: pl.DataFrame) -> pl.DataFrame:
     )
     return tw.select("security_id", "k", "ticker", "vf", "vt").join(
         counts, on=["security_id", "k"], how="left"
+    )
+
+
+def extend_to_crsp_end(chosen: pl.DataFrame, ends: pl.DataFrame) -> pl.DataFrame:
+    """A delisted security's last ticker interval runs to its last CRSP trading day when
+    Datastream ends the ticker up to BOUNDARY_DAYS earlier: Datastream often ends a dying
+    ticker a day early, while Massive still has the bar."""
+    last_k = pl.col("k") == pl.col("k").max().over("security_id")
+    near = (pl.col("last_day") > pl.col("vt")) & (
+        (pl.col("last_day") - pl.col("vt")).dt.total_days() <= BOUNDARY_DAYS
+    )
+    return (
+        chosen.join(ends.select("security_id", "last_day"), on="security_id", how="left")
+        .with_columns(
+            vt=pl.when(last_k & pl.col("symbol").is_not_null() & near.fill_null(False))
+            .then(pl.col("last_day"))
+            .otherwise(pl.col("vt"))
+        )
+        .drop("last_day")
     )
 
 
@@ -612,12 +590,14 @@ def bad_bars() -> pl.Expr:
 
 def crsp_ends(
     sm: pl.DataFrame, crsp_delist: pl.DataFrame, crsp_daily: pl.DataFrame, crsp_last: date
-) -> tuple[pl.DataFrame, pl.DataFrame]:
+) -> pl.DataFrame:
     """Securities whose final PERMNO (the last one linked) CRSP delists by `crsp_last`:
-    `(security_id, last_day, delret)`, where `last_day` is that PERMNO's last CRSP trading
-    day (its last daily row with a price that is not a delisting record) and `delret`
-    CRSP's return from that day's price to the final value (null if CRSP has none).
-    Also returns the rows without a return, for review."""
+    `(security_id, last_day, last_price, delret)`. `last_day` is that PERMNO's last CRSP
+    trading day (its last daily row with a price that is not a delisting record) and
+    `last_price` its price then. `delret` is CRSP's return from that price to the final
+    value; where CRSP gives none but prices the delisting record (`dlydelflg = Y`), it is
+    that price over `last_price`, minus 1, the way CRSP computes it for such delistings.
+    Null if neither exists."""
     final = (
         sm.filter(pl.col("id_type") == "permno")
         .sort("security_id", "valid_from")
@@ -630,20 +610,55 @@ def crsp_ends(
         .sort("dd")
         .unique("permno", keep="last")
     )
+    flagged = pl.col("dlydelflg").fill_null("N") == "Y"
+    daily = crsp_daily.with_columns(permno=_permno("permno"))
     traded = (
-        crsp_daily.filter(
-            pl.col("dlyprc").is_not_null() & (pl.col("dlydelflg").fill_null("N") != "Y")
-        )
-        .group_by(permno=_permno("permno"))
-        .agg(last_day=pl.col("dlycaldt").max())
+        daily.filter(pl.col("dlyprc").is_not_null() & ~flagged)
+        .sort("dlycaldt")
+        .group_by("permno")
+        .agg(last_day=pl.col("dlycaldt").last(), last_price=pl.col("dlyprc").last().abs())
     )
-    ends = (
+    record = (
+        daily.filter(flagged & pl.col("dlyprc").is_not_null())
+        .sort("dlycaldt")
+        .group_by("permno")
+        .agg(record_price=pl.col("dlyprc").last().abs())
+    )
+    return (
         final.join(dl, on="permno")
         .join(traded, on="permno", how="left")
-        .select("security_id", last_day=pl.col("last_day").fill_null(pl.col("dd")), delret="delret")
+        .join(record, on="permno", how="left")
+        .select(
+            "security_id",
+            last_day=pl.col("last_day").fill_null(pl.col("dd")),
+            last_price="last_price",
+            delret=pl.coalesce("delret", pl.col("record_price") / pl.col("last_price") - 1),
+        )
         .sort("security_id")
     )
-    return ends, ends.filter(pl.col("delret").is_null()).select("security_id", "last_day")
+
+
+def delistings(ends: pl.DataFrame, raw: pl.DataFrame) -> pl.DataFrame:
+    """The delistings dataset (`ticker, last_bar, delret`): each delisted security's last
+    Massive bar and the return from that bar's close to its final value, CRSP's last price
+    × (1 + CRSP's delisting return). Massive stopping before CRSP's last trading day means
+    the position can't be traded any more; the move to CRSP's last price is part of what it
+    ends up worth (`gnns check-data` lists gaps longer than one session)."""
+    final = (
+        raw.sort("date")
+        .group_by("security_id")
+        .agg(last_bar=pl.col("timestamp").last(), last_close=pl.col("close").last())
+    )
+    return (
+        ends.drop_nulls(["delret", "last_price"])
+        .join(final, on="security_id")
+        .select(
+            ticker="security_id",
+            last_bar="last_bar",
+            delret=(1 + pl.col("delret")) * pl.col("last_price") / pl.col("last_close") - 1,
+        )
+        .sort("ticker")
+    )
 
 
 def _permno(col: str) -> pl.Expr:
@@ -732,53 +747,33 @@ def _carry_adv(rows: pl.DataFrame, raw: pl.DataFrame, windows: tuple[int, ...]) 
     )
 
 
-def symbol_gaps(
-    members: pl.DataFrame,
-    used: pl.DataFrame,
-    sm: pl.DataFrame,
-    sessions: pl.Series,
-    ends: pl.DataFrame,
-) -> pl.DataFrame:
-    """Runs of member sessions without a Massive symbol: `(security_id, first, last,
-    sessions)`. A member that stops trading stays a member until the next list, so only
-    sessions until it stops count: its last CRSP trading day if CRSP delists it (`ends`,
-    from `crsp_ends`; later OTC trading is covered by the delisting return), else the end
-    of its Datastream ticker history."""
-    ticker_end = (
-        sm.filter(pl.col("id_type") == "ticker_datastream")
-        .group_by("security_id")
-        .agg(
-            end=pl.when(pl.col("valid_to").is_null().any())
-            .then(None)
-            .otherwise(pl.col("valid_to").max())
-        )
-    )
-    no_symbol = (
-        members.join(used, on=["security_id", "date"], how="anti")
-        .join(ticker_end, on="security_id", how="left")
-        .join(ends.select("security_id", "last_day"), on="security_id", how="left")
-        .filter(pl.col("end").is_null() | (pl.col("date") <= pl.col("end")))
-        .filter(pl.col("last_day").is_null() | (pl.col("date") <= pl.col("last_day")))
-    )
-    pos = pl.DataFrame({"date": sessions.unique().sort()}).with_columns(i=pl.int_range(pl.len()))
-    return (
-        no_symbol.join(pos, on="date")
-        .sort("security_id", "i")
-        .with_columns(run=(pl.col("i").diff().fill_null(1) != 1).cum_sum().over("security_id"))
-        .group_by("security_id", "run")
-        .agg(first=pl.col("date").min(), last=pl.col("date").max(), sessions=pl.len())
-        .drop("run")
-        .sort("security_id", "first")
+def bridge_permno(rows: pl.DataFrame) -> pl.DataFrame:
+    """A single row without a PERMNO between two rows with the same one gets that PERMNO,
+    its PERMCO and its CRSP ticker: Datastream and CRSP date a CUSIP change one session
+    apart, and the CUSIP link fails for that session."""
+    cols = ["permno", "permco", "ticker_crsp"]
+    prev, nxt = (pl.col("permno").shift(n).over("security_id") for n in (1, -1))
+    fill = pl.col("permno").is_null() & (prev == nxt).fill_null(False)
+    return rows.sort("security_id", "date").with_columns(
+        pl.when(fill).then(pl.col(c).shift(1).over("security_id")).otherwise(pl.col(c)).alias(c)
+        for c in cols
     )
 
 
-def _runs_per_security(rows: pl.DataFrame) -> pl.DataFrame:
-    """(security_id, sessions, first, last) of the given member sessions."""
-    return (
-        rows.group_by("security_id")
-        .agg(sessions=pl.len(), first=pl.col("date").min(), last=pl.col("date").max())
-        .sort("security_id")
+def carry_mktcap(rows: pl.DataFrame, raw: pl.DataFrame) -> pl.DataFrame:
+    """On a session without a bar (a halt), `mktcap` is the last bar's: CRSP has no price
+    that day. Never filled from a later day."""
+    keys = ["security_id", "date"]
+    bar = raw.select(keys).with_columns(_bar=pl.lit(True))
+    r = (
+        rows.join(bar, on=keys, how="left")
+        .with_columns(pl.col("_bar").fill_null(False))
+        .sort("security_id", "date")
+        .with_columns(_grp=pl.col("_bar").cast(pl.Int32).cum_sum().over("security_id"))
     )
+    last = pl.col("mktcap").first().over("security_id", "_grp")
+    fill = ~pl.col("_bar") & pl.col("mktcap").is_null() & (pl.col("_grp") > 0)
+    return r.with_columns(mktcap=pl.when(fill).then(last).otherwise("mktcap")).drop("_bar", "_grp")
 
 
 def _listing(title: str, problems: list[str], limit: int = 40) -> str:

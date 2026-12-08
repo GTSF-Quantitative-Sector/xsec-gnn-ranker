@@ -19,6 +19,10 @@ def main() -> None:
         help="build the sp500 universe table, raw bars and delistings (Massive bars)",
     )
     sub.add_parser("build-data", help="fetch, adjust, validate and write the configured datasets")
+    sub.add_parser(
+        "check-data",
+        help="run the data checks on the built sp500 data; list open issues in its checks.csv",
+    )
     sub.add_parser("build-graphs", help="build the configured graph's snapshots and summarize them")
     sub.add_parser("train", help="train model + baseline on search folds; log metrics to MLflow")
     sub.add_parser(
@@ -43,6 +47,8 @@ def main() -> None:
     elif args.command == "build-data":
         for dest in build(cfg):
             print(f"wrote {dest}")
+    elif args.command == "check-data":
+        _check_data(cfg)
     elif args.command == "build-graphs":
         snaps = build_snapshots(cfg).snapshots
         nodes = [len(s.node_ids) for s in snaps]
@@ -63,6 +69,22 @@ def main() -> None:
         _report(args.run_id, cfg)
     elif args.command == "backtest":
         _backtest(args.run_id, cfg)
+
+
+def _check_data(cfg: dict) -> None:
+    from gnns.data import checks
+
+    r = checks.run(cfg)
+    m = r.match
+    print(
+        "CRSP return match on member sessions: "
+        + ", ".join(f"{k} {v:.4f}" for k, v in m.items() if k != "compared")
+        + f" of {int(m['compared']):,}"
+    )
+    print(f"{'check':<28} {'open':>5} {'accepted':>8}  what it lists")
+    for (name, about, _), row in zip(checks.CHECKS, r.counts.iter_rows(named=True), strict=True):
+        print(f"{name:<28} {row['open']:>5} {row['accepted']:>8}  {about}")
+    print(f"{r.issues.height} open issues -> {r.path}")
 
 
 def _after_run(run_id: str, cfg: dict) -> None:

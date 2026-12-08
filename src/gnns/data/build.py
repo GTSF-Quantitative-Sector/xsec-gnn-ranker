@@ -3,14 +3,15 @@
 Two commands, each all-or-nothing (everything validates before the first write):
 - `gnns build-universe` (`build_universe`): each membership universe in `data.universes`
   (`gnns.data.universe`) from the cached WRDS extracts (`gnns fetch-wrds`) and Massive's
-  unadjusted bars: its universe table, raw bars and delistings, with review reports in
-  `<data_root>/<universe>/reports/universe/`.
+  unadjusted bars: its universe table, raw bars and delistings.
 - `gnns build-data` (`build`): every universe's prices, plus the selected graph's buildable
   sources. A list universe is fetched from Massive; a membership universe's prices are its
-  raw bars × CRSP's factors (`gnns.data.adjustment`), with reports in
-  `<data_root>/<universe>/reports/prices/`. A construction's extra datasets are the
+  raw bars × CRSP's factors (`gnns.data.adjustment`). A construction's extra datasets are the
   selected graph's `sources:` entries that name a `kind` in `SOURCES`; each kind's function
   fetches and validates its dataset and returns it unwritten.
+
+Neither writes review reports: `gnns check-data` (`gnns.data.checks`) lists every issue in
+one file after a build.
 """
 
 import logging
@@ -46,7 +47,6 @@ def build(cfg: dict) -> list[Path]:
     stamp = {"built_at": datetime.now(UTC).isoformat(), "git_sha": git_sha()}
     window = {"bar": bar, "start": str(start), "end": str(end)}
     pending: Pending = []
-    reports: dict[Path, dict[str, pl.DataFrame]] = {}
     for name in cfg["data"]["universes"]:
         spec = universes.spec(name, CONFIG_DIR)
         if spec["kind"] == "list":
@@ -59,11 +59,10 @@ def build(cfg: dict) -> list[Path]:
             log.info("%s: %s", name, line)
         manifest = b.manifest | {"universe": name} | window | stamp
         pending.append((root / name / bar, b.prices, manifest, "prices.parquet"))
-        reports[root / name / "reports" / "prices"] = b.reports
     for name, spec in specs.items():
         df, extras = SOURCES[spec["kind"]](spec, start, end)
         pending.append((root / spec["path"], df, extras | window | stamp, f"{name}.parquet"))
-    return _write(pending, reports)
+    return _write(pending)
 
 
 def build_universe(cfg: dict) -> list[Path]:
@@ -83,7 +82,6 @@ def build_universe(cfg: dict) -> list[Path]:
         )
     stamp = {"built_at": datetime.now(UTC).isoformat(), "git_sha": git_sha()}
     pending: Pending = []
-    reports: dict[Path, dict[str, pl.DataFrame]] = {}
     for name in names:
         b = universe.build(name, universes.spec(name, CONFIG_DIR), start, end, root, CONFIG_DIR)
         for line in b.summary:
@@ -99,8 +97,7 @@ def build_universe(cfg: dict) -> list[Path]:
                 "delistings.parquet",
             ),
         ]
-        reports[root / name / "reports" / "universe"] = b.reports
-    return _write(pending, reports)
+    return _write(pending)
 
 
 def _window(cfg: dict) -> tuple[str, date, date]:
@@ -120,26 +117,12 @@ def _window(cfg: dict) -> tuple[str, date, date]:
     return bar, start, end
 
 
-def _write(pending: Pending, reports: dict[Path, dict[str, pl.DataFrame]]) -> list[Path]:
+def _write(pending: Pending) -> list[Path]:
     dests = []
     for dest, df, manifest, file in pending:
         store.write(df, dest, manifest, file=file)
         dests.append(dest)
-    for folder, named in reports.items():
-        _write_reports(folder, named)
     return dests
-
-
-def _write_reports(folder: Path, named: dict[str, pl.DataFrame]) -> None:
-    """Review reports as CSV files, replacing the previous build's (an empty report is
-    removed, so the folder lists only what needs a look)."""
-    folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.glob("*.csv"):
-        old.unlink()
-    for name, df in named.items():
-        if df.height:
-            df.write_csv(folder / f"{name}.csv")
-            log.info("review report %s: %d rows", folder / f"{name}.csv", df.height)
 
 
 def buildable_sources(cfg: dict) -> dict[str, dict]:

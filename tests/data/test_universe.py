@@ -147,13 +147,19 @@ def test_crsp_ends_use_the_final_permno_and_its_last_trading_day():
             ("A", "permno", "2", date(2020, 1, 1), None, "crsp"),
             ("B", "permno", "3", date(2000, 1, 1), date(2020, 2, 20), "crsp"),
             ("C", "permno", "4", date(2000, 1, 1), date(2020, 3, 2), "crsp"),
+            ("D", "permno", "5", date(2000, 1, 1), date(2020, 3, 2), "crsp"),
         ]
     )
     dl = pl.DataFrame(
         {
-            "permno": [1, 3, 4],
-            "delistingdt": [date(2019, 12, 31), date(2020, 2, 20), date(2020, 3, 2)],
-            "delret": [0.0, -0.5, None],
+            "permno": [1, 3, 4, 5],
+            "delistingdt": [
+                date(2019, 12, 31),
+                date(2020, 2, 20),
+                date(2020, 3, 2),
+                date(2020, 3, 2),
+            ],
+            "delret": [0.0, -0.5, None, None],
         }
     )
     daily = _daily(
@@ -161,11 +167,89 @@ def test_crsp_ends_use_the_final_permno_and_its_last_trading_day():
             (3, 30, date(2020, 2, 19), 4.0, 10.0, "N"),
             (3, 30, date(2020, 2, 20), 2.0, 5.0, "Y"),  # the delisting record
             (4, 40, date(2020, 2, 28), 9.0, 10.0, "N"),
+            (5, 50, date(2020, 2, 28), 8.0, 10.0, "N"),
+            (5, 50, date(2020, 3, 3), -2.0, None, "Y"),  # priced delisting record, no delret
         ]
     )
-    ends, no_return = universe.crsp_ends(sm, dl, daily, date(2025, 12, 31))
-    assert ends.rows() == [("B", date(2020, 2, 19), -0.5), ("C", date(2020, 2, 28), None)]
-    assert no_return["security_id"].to_list() == ["C"]
+    ends = universe.crsp_ends(sm, dl, daily, date(2025, 12, 31))
+    assert ends.rows() == [
+        ("B", date(2020, 2, 19), 4.0, -0.5),
+        ("C", date(2020, 2, 28), 9.0, None),  # no delret and no priced record: no final value
+        ("D", date(2020, 2, 28), 8.0, pytest.approx(2.0 / 8.0 - 1)),  # CRSP's own way
+    ]
+
+
+def test_the_delisting_value_is_based_on_crsps_last_price_from_the_last_massive_bar():
+    d = _days(date(2020, 2, 17), 3)
+    # Massive's last bar is d1 (close 10); CRSP's last trading day is d2 at price 12, and
+    # the delisting pays 12 x (1 - 0.25) = 9.
+    raw = _bars([("XX", x, 10.0) for x in d[:2]]).with_columns(security_id=pl.lit("B"))
+    ends = pl.DataFrame(
+        {"security_id": ["B"], "last_day": [d[2]], "last_price": [12.0], "delret": [-0.25]}
+    )
+    dl = universe.delistings(ends, raw)
+    assert dl["last_bar"].dt.date().to_list() == [d[1]]
+    assert dl["delret"].to_list() == [pytest.approx(9.0 / 10.0 - 1)]
+
+
+def test_a_delisted_securitys_last_symbol_runs_to_crsps_last_day_if_datastream_ends_early():
+    chosen = pl.DataFrame(
+        {
+            "security_id": ["A", "A", "B", "C"],
+            "k": [0, 1, 0, 0],
+            "ticker": ["A0", "A1", "B0", "C0"],
+            "vf": [date(2020, 1, 1), date(2020, 2, 1), date(2020, 1, 1), date(2020, 1, 1)],
+            "vt": [date(2020, 1, 31), date(2020, 3, 9), date(2020, 3, 9), date(2020, 3, 9)],
+            "symbol": ["A0", "A1", "B0", "C0"],
+        }
+    )
+    ends = pl.DataFrame(
+        {
+            "security_id": ["A", "B"],
+            "last_day": [date(2020, 3, 10), date(2020, 6, 1)],  # B: far later, left alone
+        }
+    )
+    out = universe.extend_to_crsp_end(chosen, ends).sort("security_id", "k")
+    assert out["vt"].to_list() == [
+        date(2020, 1, 31),
+        date(2020, 3, 10),
+        date(2020, 3, 9),
+        date(2020, 3, 9),
+    ]
+
+
+def test_a_single_session_without_a_permno_between_the_same_permno_is_bridged():
+    d = _days(date(2020, 3, 2), 7)
+    rows = pl.DataFrame(
+        {
+            "security_id": ["A"] * 4 + ["B"] * 3,
+            "date": d[:4] + d[:3],
+            "permno": ["1", None, "1", None, "2", None, "3"],
+            "permco": ["9", None, "9", None, "8", None, "7"],
+            "ticker_crsp": ["AA", None, "AA", None, "BB", None, "CC"],
+        }
+    )
+    out = universe.bridge_permno(rows)
+    a = out.filter(pl.col("security_id") == "A")
+    assert a["permno"].to_list() == ["1", "1", "1", None]  # A's last row has nothing after it
+    assert a["permco"].to_list() == ["9", "9", "9", None]
+    # B: different PERMNOs on each side (a reorganization) stay unlinked.
+    assert out.filter(pl.col("security_id") == "B")["permno"].to_list() == ["2", None, "3"]
+
+
+def test_mktcap_on_a_session_without_a_bar_is_the_last_bars():
+    d = _days(date(2020, 3, 2), 5)
+    raw = pl.DataFrame({"security_id": ["A", "A", "A"], "date": [d[1], d[2], d[4]]})
+    rows = pl.DataFrame(
+        {
+            "security_id": ["A"] * 5,
+            "date": d,
+            "mktcap": [None, 5.0, 6.0, None, None],  # d0: before any bar; d3: a halt
+        }
+    )
+    out = universe.carry_mktcap(rows, raw)
+    # d0 has no earlier bar; the halt d3 gets d2's cap; d4 has a bar but no cap: not filled.
+    assert out["mktcap"].to_list() == [None, 5.0, 6.0, 6.0, None]
 
 
 def test_bars_after_the_crsp_delisting_are_cut_and_reported():
@@ -177,24 +261,6 @@ def test_bars_after_the_crsp_delisting_are_cut_and_reported():
     assert dropped.select("security_id", "bars", "first", "last", "symbols").rows() == [
         ("B", 3, d[3], d[5], "XQ")
     ]
-
-
-def test_symbol_gaps_stop_at_the_crsp_delisting_even_while_datastream_has_a_ticker():
-    d = _days(date(2009, 5, 25), 12)
-    members = pl.DataFrame({"security_id": ["G"] * 12 + ["H"] * 12, "date": d + d})
-    # Both have bars (a symbol) for the first 5 sessions only; Datastream gives both an
-    # (OTC) ticker throughout.
-    used = pl.DataFrame({"security_id": ["G"] * 5 + ["H"] * 5, "date": d[:5] + d[:5]})
-    sm = _sm(
-        [
-            ("G", "ticker_datastream", "GQ", date(2000, 1, 1), None, "datastream"),
-            ("H", "ticker_datastream", "HQ", date(2000, 1, 1), None, "datastream"),
-        ]
-    )
-    # CRSP delists G after its 5th session; H is not delisted.
-    ends = pl.DataFrame({"security_id": ["G"], "last_day": [d[4]], "delret": [-0.9]})
-    gaps = universe.symbol_gaps(members, used, sm, pl.Series(d), ends)
-    assert gaps.rows() == [("H", d[5], d[11], 7)]
 
 
 def test_market_cap_sums_every_class_of_the_company_in_dollars():
@@ -347,12 +413,10 @@ def test_the_table_has_every_trading_session_with_membership_ids_and_metrics(tmp
 
     assert b.delistings.select("ticker", "delret").rows() == [("3", -0.5)]
     assert b.delistings["last_bar"].dt.date().to_list() == [date(2020, 2, 19)]
-    assert b.reports["bars_after_crsp_delisting"].select("security_id", "bars").rows() == [("3", 6)]
     last3 = b.raw_bars.filter(pl.col("security_id") == "3")["timestamp"].dt.date().max()
     assert last3 == date(2020, 2, 19)
     assert sorted(b.raw_bars["security_id"].unique()) == ["1", "2", "3", "4"]
     assert b.raw_bars.columns == ["timestamp", "security_id", *universe.BAR_COLS]
-    assert b.reports["member_sessions_without_symbol"].is_empty()
 
 
 def test_the_table_at_t_uses_nothing_after_t(tmp_path):

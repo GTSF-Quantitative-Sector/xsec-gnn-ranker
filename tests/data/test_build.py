@@ -99,7 +99,6 @@ def _membership_universe(tmp_path, monkeypatch, fail: bool = False):
         "kind: membership\nsource: datastream\nlist_code: 4408\n"
     )
     real = massive.daily_bars("U1", START, END)
-    reports = {"needs_a_look": pl.DataFrame({"x": [1]}), "empty": pl.DataFrame({"x": []})}
 
     def fake_universe(name, spec, start, end, root, config_dir):
         if fail:
@@ -109,20 +108,19 @@ def _membership_universe(tmp_path, monkeypatch, fail: bool = False):
             raw_bars=real.with_columns(security_id=pl.lit("7")),
             delistings=pl.DataFrame({"ticker": ["7"], "delret": [0.0]}),
             manifests={k: {"source": "test"} for k in ("universe", "raw_bars", "delistings")},
-            reports=reports,
         )
 
     def fake_adjustment(name, start, end, root):
         if fail:
             raise ValueError("run gnns build-universe first")
         prices = real.with_columns(ticker=pl.lit("7"))
-        return adjustment.Built(prices, {"source": "test", "tickers": ["7"]}, reports)
+        return adjustment.Built(prices, {"source": "test", "tickers": ["7"]})
 
     monkeypatch.setattr(universe, "build", fake_universe)
     monkeypatch.setattr(adjustment, "build", fake_adjustment)
 
 
-def test_build_universe_writes_its_datasets_and_reports(setup, tmp_path, monkeypatch):
+def test_build_universe_writes_its_datasets_and_no_reports(setup, tmp_path, monkeypatch):
     cfg, root, _ = setup
     _membership_universe(tmp_path, monkeypatch)
     cfg["data"]["universes"] = ["m", "u"]
@@ -134,8 +132,7 @@ def test_build_universe_writes_its_datasets_and_reports(setup, tmp_path, monkeyp
     ]
     for d in dests:
         assert json.loads((d / "manifest.json").read_text())["git_sha"] == "test"
-    reports = root / "m" / "reports" / "universe"
-    assert sorted(p.name for p in reports.iterdir()) == ["needs_a_look.csv"]
+    assert not (root / "m" / "reports").exists()  # issues are gnns check-data's job
     assert not (root / "u").exists()  # list universes have no universe build
 
 
@@ -152,7 +149,6 @@ def test_build_data_adjusts_a_membership_universe(setup, tmp_path, monkeypatch):
     assert build.build(cfg) == [root / "m" / "1d", root / "u" / "1d"]
     manifest = json.loads((root / "m" / "1d" / "manifest.json").read_text())
     assert manifest["universe"] == "m" and manifest["tickers"] == ["7"]
-    assert (root / "m" / "reports" / "prices" / "needs_a_look.csv").exists()
 
 
 @pytest.mark.parametrize("command", ["build", "build_universe"])

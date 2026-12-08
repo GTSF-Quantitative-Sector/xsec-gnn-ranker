@@ -206,7 +206,8 @@ EXTRACTS: list[tuple[str, str, Callable[[object, dict], pl.DataFrame]]] = [
         "crsp_daily",
         "crsp.dsf_v2",
         _by_permno(
-            "SELECT permno, permco, dlycaldt, dlyret, dlyprc, dlyprevprc, dlycap, dlydelflg, "
+            "SELECT permno, permco, dlycaldt, dlyret, dlyprc, dlyprevprc, dlyopen, dlyclose, "
+            "dlycap, dlydelflg, "
             "securitytype, securitysubtype, sharetype FROM crsp.dsf_v2 "
             "WHERE permno = ANY(%(ids)s) AND dlycaldt >= %(start)s"
         ),

@@ -26,13 +26,33 @@ def test_next_open_to_open_h_bars_later():
     assert out["label_end"].to_list() == [T0 + timedelta(days=d) for d in (3, 4, 5)]
 
 
-def test_a_missing_entry_bar_gives_no_label():
+def test_a_missing_entry_bar_enters_at_the_first_open_inside_the_window():
+    out = forward_returns(_prices({"A": [10, 11, 12, 13, 14], "B": [10, None, 12, 13, 14]}), 2)
+    b = out.filter(pl.col("ticker") == "B")
+    # B has no bar 1 (an all-day halt): day 0 buys at the next open, open[2]=12, and still
+    # sells at open[3]=13, so the label ends at bar 3 as usual.
+    assert b["fwd_return"].to_list()[0] == pytest.approx(13 / 12 - 1)
+    assert b["label_end"][0] == T0 + timedelta(days=3)
+
+
+def test_no_open_before_the_exit_bar_gives_no_label():
+    # Horizon 1: the window is bar i+1 alone, so B's day 0 has nothing to buy at.
     out = forward_returns(_prices({"A": [10, 11, 12, 13, 14], "B": [10, None, 12, 13, 14]}), 1)
     bars = (pl.col("timestamp") - T0).dt.total_days()
     b = out.filter(pl.col("ticker") == "B").select(bars)["timestamp"].to_list()
-    # B has no bar 1: bar 0 loses its entry. Bar 1 itself still gets a label (entry is bar 2).
     assert b == [1, 2]
     assert out.filter(pl.col("ticker") == "A").height == 3
+
+
+def test_the_entry_rule_never_reads_a_bar_after_the_exit():
+    a_bars: list[float | None] = [10, 11, 12, 13, 14, 15]
+    base: dict[str, list[float | None]] = {"A": a_bars, "B": [10, None, None, 13, 99, 15]}
+    later: dict[str, list[float | None]] = {"A": a_bars, "B": [10, None, None, 13, 50, 15]}
+    a, b = forward_returns(_prices(base), 2), forward_returns(_prices(later), 2)
+    first = pl.col("ticker") == "B"
+    # Day 0's window is bars 1..2, both missing: no label, whatever comes after the exit.
+    day1 = T0 + timedelta(days=1)
+    assert a.filter(first)["timestamp"].min() == b.filter(first)["timestamp"].min() == day1
 
 
 FULL: list[float | None] = [1.0] * 6  # B trades every day, so day 3 is on the bar axis
@@ -43,8 +63,8 @@ def test_a_missing_exit_bar_of_a_still_trading_ticker_exits_at_the_last_close():
     out = forward_returns(_prices({"A": [10, 11, 12, None, 14, 15], "B": FULL}), 2)
     a = out.filter(pl.col("ticker") == "A")
     # t=day0: enter open[1]=11; exit bar 3 is missing -> the last close before it, close[2]=24.
-    # t=day1: 12 -> open[4]=14. t=day2: no entry bar.
-    assert a["fwd_return"].to_list() == pytest.approx([24 / 11 - 1, 14 / 12 - 1])
+    # t=day1: 12 -> open[4]=14. t=day2: no bar 3, so it buys at open[4]=14 -> open[5]=15.
+    assert a["fwd_return"].to_list() == pytest.approx([24 / 11 - 1, 14 / 12 - 1, 15 / 14 - 1])
     # The label is still known at bar 3's time.
     assert a["label_end"][0] == T0 + timedelta(days=3)
 
