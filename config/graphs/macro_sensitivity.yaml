@@ -96,7 +96,7 @@ baseline:
 sweep:
   seeds: [0, 1, 2]
   model_grid:             # sections 2 and 3
-    params.ridge: [1.0, 10.0, 100.0]
+    params.ridge: [1.0, 10.0, 100.0, 1000.0, 3000.0, 5000.0]
     model.hidden: [16, 32]
     model.train.lr: [0.003, 0.01]
   baseline_grid:          # section 4

@@ -89,8 +89,6 @@ strategy on 11 ETFs.
 - **Seed ensembling** (#27). Seed spread is large (GATv2 validation IC sd up to 0.024,
   Sharpe 0.53-0.81 in the final runs).
 - **Capped carry-forward at intraday bars** (#7).
-- **Graph file `sweep:` block.** It still lists `params.ridge: [1, 10, 100]`; the run here
-  used `[10, 100, 1000]` (plus 3000/5000), and ridge 1 and 10 barely differ.
 - **Next construction.** Prefer stock-to-stock edges (correlation, industry, supply chain)
   on a larger universe, where a neighbour carries information a node cannot see; carry
   macro state over as context features.
