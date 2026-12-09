@@ -8,7 +8,8 @@ Two commands, each all-or-nothing (everything validates before the first write):
   sources. A list universe is fetched from Massive; a membership universe's prices are its
   raw bars × CRSP's factors (`gnns.data.adjustment`). A construction's extra datasets are the
   selected graph's `sources:` entries that name a `kind` in `SOURCES`; each kind's function
-  fetches and validates its dataset and returns it unwritten.
+  fetches and validates its dataset and returns it unwritten. It also gets the graph
+  universe's bar axis, from the same build, to report on alignment in its manifest.
 
 Neither writes review reports: `gnns check-data` (`gnns.data.checks`) lists every issue in
 one file after a build.
@@ -26,8 +27,9 @@ from gnns.data import adjustment, macro, massive, store, universe, universes, wi
 
 log = logging.getLogger(__name__)
 
-# kind -> fetch(spec, start, end) -> (data, manifest fields beyond built_at/git_sha/start/end)
-SOURCES: dict[str, Callable[[dict, date, date], tuple[pl.DataFrame, dict]]] = {
+# kind -> fetch(spec, start, end, universe bar axis)
+#      -> (data, manifest fields beyond built_at/git_sha/start/end)
+SOURCES: dict[str, Callable[[dict, date, date, pl.Series], tuple[pl.DataFrame, dict]]] = {
     "macro": macro.fetch_macro,
 }
 Pending = list[tuple[Path, pl.DataFrame, dict, str]]  # (dest, data, manifest, file)
@@ -47,20 +49,24 @@ def build(cfg: dict) -> list[Path]:
     stamp = {"built_at": datetime.now(UTC).isoformat(), "git_sha": git_sha()}
     window = {"bar": bar, "start": str(start), "end": str(end)}
     pending: Pending = []
+    axes: dict[str, pl.Series] = {}  # each universe's bar axis, for sources
     for name in cfg["data"]["universes"]:
         spec = universes.spec(name, CONFIG_DIR)
         if spec["kind"] == "list":
             tickers, prices = _fetch(spec["tickers"], start, end)
             manifest = {"source": "massive", "universe": name, "tickers": tickers}
             pending.append((root / name / bar, prices, manifest | window | stamp, "prices.parquet"))
+            axes[name] = prices["timestamp"].unique().sort()
             continue
         b = adjustment.build(name, start, end, root, CONFIG_DIR)
         for line in b.summary:
             log.info("%s: %s", name, line)
         manifest = b.manifest | {"universe": name} | window | stamp
         pending.append((root / name / bar, b.prices, manifest, "prices.parquet"))
+        axes[name] = b.prices["timestamp"].unique().sort()
     for name, spec in specs.items():
-        df, extras = SOURCES[spec["kind"]](spec, start, end)
+        axis = axes[cfg["graph"]["universe"]]
+        df, extras = SOURCES[spec["kind"]](spec, start, end, axis)
         pending.append((root / spec["path"], df, extras | window | stamp, f"{name}.parquet"))
     return _write(pending)
 
@@ -130,12 +136,18 @@ def buildable_sources(cfg: dict) -> dict[str, dict]:
 
     Entries without a `kind` are produced outside `gnns build-data`. Other graphs'
     sources are never built: select a graph (`graph:` in machine.yaml) to build its own.
+    The graph's universe must be among `data.universes`, built in the same command.
     """
     graph = cfg.get("graph") or {}
     specs = {n: s for n, s in graph.get("sources", {}).items() if "kind" in s}
     if unknown := sorted({s["kind"] for s in specs.values()} - SOURCES.keys()):
         raise ValueError(
             f"graph {graph.get('name')!r}: unknown source kind {unknown}; valid: {sorted(SOURCES)}"
+        )
+    if specs and graph.get("universe") not in cfg["data"]["universes"]:
+        raise ValueError(
+            f"graph {graph.get('name')!r}: its universe {graph.get('universe')!r} must be in "
+            "data.universes, so its sources are checked against the same build"
         )
     return specs
 
