@@ -47,11 +47,18 @@ def _edges(rng: np.random.Generator, dense: bool) -> np.ndarray:
     return np.array(sorted(pairs), dtype=np.int64).T
 
 
+def _mean(v: np.ndarray) -> float:
+    return float(v.mean()) if len(v) else 0.0
+
+
 def make_data(n_dates: int, sigma: float, signal: str, dense: bool, seed: int):
     """Synthetic snapshots + labels through the real Dataset code.
 
     signal: "own" -> y_i = x0_i + noise; "neighbors" -> y_i = mean of x0 over i's
-    neighbors + noise (only a graph model can see it); "none" -> y_i = noise.
+    neighbors + noise (only a graph model can see it); "signed" -> each link is positive or
+    negative (edge_type 0 or 1, same weight) and y_i = mean x0 over positive neighbors minus
+    mean x0 over negative ones + noise (only a model that tells edge types apart can see
+    it); "none" -> y_i = noise.
     """
     rng = np.random.default_rng(seed)
     ids = np.array([f"N{i:02d}" for i in range(N)])
@@ -59,16 +66,30 @@ def make_data(n_dates: int, sigma: float, signal: str, dense: bool, seed: int):
     for d in range(n_dates):
         t = T0 + timedelta(days=7 * d)
         x = rng.normal(size=(N, F)).astype(np.float32)
+        pairs = _edges(rng, dense)
+        kinds = (
+            rng.integers(0, 2, pairs.shape[1])
+            if signal == "signed"
+            else np.zeros(pairs.shape[1], dtype=np.int64)
+        )
         ei, w, et, ea = add_reverse_edges(
-            ei := _edges(rng, dense),
-            np.ones(ei.shape[1], dtype=np.float32),
-            np.zeros(ei.shape[1], dtype=np.int64),
-            np.zeros((ei.shape[1], 0), dtype=np.float32),
+            pairs,
+            np.ones(pairs.shape[1], dtype=np.float32),
+            kinds.astype(np.int64),
+            np.zeros((pairs.shape[1], 0), dtype=np.float32),
         )
         if signal == "own":
             clean = x[:, 0]
         elif signal == "neighbors":  # mean of x0 over in-neighbors (messages flow src -> dst)
             clean = np.array([x[ei[0][ei[1] == i], 0].mean() for i in range(N)])
+        elif signal == "signed":
+            clean = np.array(
+                [
+                    _mean(x[ei[0][(ei[1] == i) & (et == 0)], 0])
+                    - _mean(x[ei[0][(ei[1] == i) & (et == 1)], 0])
+                    for i in range(N)
+                ]
+            )
         else:
             clean = np.zeros(N)
         y = clean + sigma * rng.normal(size=N)
@@ -85,7 +106,7 @@ def make_data(n_dates: int, sigma: float, signal: str, dense: bool, seed: int):
                 edge_index=ei,
                 edge_weight=w,
                 edge_type=et,
-                edge_type_names=("link",),
+                edge_type_names=("positive", "negative") if signal == "signed" else ("link",),
                 edge_attr=ea,
                 edge_attr_names=np.array([], dtype=str),
             )
@@ -150,6 +171,15 @@ def test_neighbor_signal_needs_the_graph():
     gat, mlp = fit("gatv2", data, 150, 30), fit("mlp", data, 150, 30)
     assert gat["test"]["mean_ic"] > 0.5
     assert gat["test"]["mean_ic"] > mlp["test"]["mean_ic"] + 0.3  # detectable graph lift
+
+
+def test_signed_neighbor_signal_needs_the_relations():
+    """y_i = positive neighbors' x0 minus negative neighbors' x0, every link weighted 1:
+    GATv2 can't tell the two kinds apart; rgatv2 has separate weights per kind."""
+    data = make_data(240, 0.3, "signed", dense=False, seed=0)
+    rgat, gat = fit("rgatv2", data, 150, 30), fit("gatv2", data, 150, 30)
+    assert rgat["test"]["mean_ic"] > 0.5
+    assert rgat["test"]["mean_ic"] > gat["test"]["mean_ic"] + 0.2
 
 
 @pytest.mark.parametrize("model", ["mlp", "gatv2"])

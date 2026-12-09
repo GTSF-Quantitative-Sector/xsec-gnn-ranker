@@ -61,6 +61,7 @@ def to_data(
     return Data(
         x=torch.from_numpy(x),
         edge_index=torch.from_numpy(s.edge_index),
+        edge_type=torch.from_numpy(s.edge_type),  # relation per edge (rgatv2); others ignore it
         edge_weight=torch.from_numpy(s.edge_weight),
         edge_attr=torch.from_numpy(np.ascontiguousarray(edge_attr)),
         y=torch.from_numpy(np.nan_to_num(y)),

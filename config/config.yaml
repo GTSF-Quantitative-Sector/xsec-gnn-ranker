@@ -20,7 +20,7 @@ walk_forward:
 
 train:                      # defaults for both models; each may override any key but seed
                             # under its own train: in the graph file (never swept here)
-  loss: listmle             # listmle
+  loss: listmle             # listmle | listmle_top10 | ic
   lr: 0.01                  # 0.001 left GATv2 stuck at its flat start (planted-signal tests)
   batch_size: 16            # snapshots per gradient step
   max_epochs: 100

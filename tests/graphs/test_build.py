@@ -11,6 +11,7 @@ from gnns.data import store
 from gnns.data.snapshot import GraphSnapshot
 from gnns.graphs.base import GraphBuilder
 from gnns.graphs.build import BUILDERS, build_snapshots
+from gnns.graphs.leadlag import sequence_columns
 from tests.data.test_store import MANIFEST
 
 T0 = datetime(2024, 1, 1, 16, tzinfo=ZoneInfo("America/New_York"))
@@ -48,6 +49,30 @@ def test_snapshots_every_k_bars_once_nodes_are_eligible(tmp_path):
     # Bars 0..29; positions 0, 5, ..., 25; eligibility starts at position 5.
     assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
     assert all(s.edge_index.shape == (2, 6) for s in snaps)
+
+
+def test_glasso_builder_runs_from_config(tmp_path):
+    cfg = _cfg(tmp_path)
+    cfg["graph"] |= {"builder": "residual_glasso", "params": {"window_bars": 5, "alpha": 0.1}}
+    snaps = build_snapshots(cfg).snapshots
+    assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
+    assert all(s.edge_type_names == ("partial_corr",) for s in snaps)
+
+
+def test_lead_lag_builder_runs_from_config(tmp_path):
+    cfg = _cfg(tmp_path)
+    seq = sequence_columns(["ret", "volume"], 3)
+    params = {"window_bars": 5, "alpha": 0.1, "top_n": 1, "seq_bars": 3}
+    cfg["graph"] |= {
+        "builder": "lead_lag",
+        "params": params | {"channels": ["ret", "volume"]},
+        "extra_model_features": seq,
+    }
+    snaps = build_snapshots(cfg).snapshots
+    assert [s.timestamp.day for s in snaps] == [6, 11, 16, 21, 26]
+    for s in snaps:
+        assert s.feature_names.tolist() == ["momentum_5", *seq]
+        assert np.bincount(s.edge_index[1], minlength=3).max() <= 1  # top_n: 1
 
 
 def test_history_shorter_than_price_window_raises(tmp_path):
