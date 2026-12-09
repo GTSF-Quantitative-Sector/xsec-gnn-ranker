@@ -26,8 +26,12 @@ beyond the supplied macro inputs, not beta signal versus a price-only model.
   Nonnegative `edge_weight` carries absolute beta; the edge attribute `beta` carries the
   configured signed or magnitude value. GATv2 uses those as attention attributes, not
   fixed multiplicative message weights. `edge_mode: constant` replaces both channels with
-  ones; `shuffled` permutes whole equity exposure vectors with a deterministic date-local
-  seed. Node exposure features stay unchanged in these topology controls. Factor-specific
+  that snapshot's mean |edge| under the active `beta_scale` (one value per date, from that
+  date's real edges, so the control has the real edges' scale and no per-edge
+  information); `shuffled` permutes whole equity exposure vectors with a deterministic
+  date-local seed. Node exposure features stay unchanged in these topology controls.
+  Before #22 `constant` set every edge to 1.0, about 470x the mean raw edge; runs made
+  with that are labeled "constant (1.0, old)". Factor-specific
   edge types are metadata: the generic GATv2 does not dispatch relation-specific
   parameters, and it retains the shared model's self-loops. This differs from the pilot's
   factor-specific encoders and bipartite residual architecture, and is a new experiment
@@ -37,8 +41,11 @@ beyond the supplied macro inputs, not beta signal versus a price-only model.
   `invert_factors` (rates) use minus that return. Ridge uses trailing factor-standardized
   changes and centered equity returns. `lag_bars` adds a further lag after the bar-end
   availability; it does not infer release timing. A complete window of bar positions is
-  required, with `min_obs` complete regression observations. Missing equity prices are
-  not filled; eligibility is per asset.
+  required; the fit uses the window's complete rows (equity return and all five changes).
+  The only minimums are structural, in code: more complete rows than the five factors,
+  and nonzero spread in every factor (a series carried through a whole window has none).
+  Every search-fold window on the current data has at least 241 of 252 complete rows.
+  Missing equity prices are not filled; eligibility is per asset.
 - **Equity features:** the graph file's `features.list`, plus equity-owned columns
   containing macro state (`macro_level_*` for `level_factors` only, `macro_change_*` for
   all five), signed betas (`beta_*`), magnitudes (`magnitude_*`) and beta/change
@@ -53,6 +60,15 @@ beyond the supplied macro inputs, not beta signal versus a price-only model.
   builder marks the columns it scaled itself `feature_prescaled` (macro level, change,
   interaction, context and factor identity), so the shared `normalize` leaves them as is
   and still ranks equity features, betas and magnitudes across equities.
+- **Beta units (`beta_scale`):** a beta is a return per one-SD factor move, about
+  0.001-0.01 (median |beta| 0.0006-0.0038 by factor on the real snapshots), so where it
+  reaches the model unranked it is ~100-1000x smaller than every other input, which sits
+  in about [-1, 1]. `raw` (the builder's default) keeps those units; `percent` multiplies
+  beta by 100 in `edge_weight`, the edge attribute `beta` and `interaction_*` (medians
+  0.06-0.38, 99th percentiles up to 1.6). The information is identical: ranked `beta_*` /
+  `magnitude_*` node columns ignore a positive constant and are unchanged, so any change in
+  results is due to scale alone. The graph file uses `percent`: at `raw`, `edges` and
+  `interaction_*` had permutation importance ≈ 0 for both models (#22).
 
 ## Data decisions
 
@@ -107,14 +123,20 @@ numbers are 2009-2026 daily data.
   close (for vix, the joined series in the price units of the first note in the build
   range; a `data.start` after a switch skips the notes that ended before it). Each row is an
   event updating that factor's latest known state; `timestamp` is its availability time.
-  Events between bars enter at the next bar. Macro values are carried forward for at most
-  `max_stale_bars` universe bars. No initial values are backward filled. Duplicate
-  timestamp/factor rows are rejected.
+  Events between bars enter at the next bar. A universe bar with no new event for a factor
+  carries that factor's latest value forward, however old (a carried bar's change is zero
+  and the next event's change holds the whole move). No initial values are backward
+  filled. Duplicate timestamp/factor rows are rejected.
 
   Besides the core fields, the manifest records `source` (the tickers),
   `availability_method`, `known_at_verified: true`, `units` (every factor `price`),
   `series` (the config used, including the join dates), `coverage` (first and last date per
-  factor), `bar`, `start` and `end`. `load_macro` refuses a dataset whose manifest lacks
+  factor), `carried_forward`, `bar`, `start` and `end`. `carried_forward` is the log of
+  every carried value: per factor, the universe bars after its first event with no event
+  of their own (the bars the builder carries forward), as `bars` (count), `longest_run`
+  and `runs` (`[first date, last date, bars]` per stretch of consecutive carried bars).
+  `gnns build-data` prints one line per factor with any. On the current data only oil has
+  them: 27 bars from 2010-08-03 to 2010-11-30, BNO's first months, longest run 5. `load_macro` refuses a dataset whose manifest lacks
   `source` or `availability_method`, does not say `known_at_verified: true`, or has other
   units: rebuild it with `gnns build-data`. The rest is provenance, logged with each run
   as part of the whole manifest (`manifest_macro.json`).
@@ -127,20 +149,20 @@ params in `model_grid`; the Sweep column says which are tuning choices.
 
 | Param | Meaning | Sweep |
 | :-- | :-- | :-- |
-| `window_bars` | returns per ridge regression window (`>= min_obs`) | tunable; also sets `min_history_bars` (more history, fewer folds) |
-| `min_obs` | complete observations required in the window | tunable |
+| `window_bars` | returns per ridge regression window (the fit uses its complete rows) | tunable; also sets `min_history_bars` (more history, fewer folds) |
 | `ridge` | ridge penalty | tunable |
 | `lag_bars` | additional bar lag after bar-end availability | keep out: robustness check, and it moves the folds |
-| `max_stale_bars` | bars a macro value is carried forward | keep out: data hygiene |
 | `edge_mode` | `magnitude`, `signed`, `constant` or `shuffled` | `magnitude` vs `signed` only; `constant` and `shuffled` are placebo controls, run on purpose |
+| `beta_scale` | `raw` or `percent` (x100): units of beta in edges and `interaction_*` ("Beta units") | keep out: a design arm, run on purpose |
 | `seed` | seed for `shuffled` | keep out: not a setting |
 | `invert_factors` | factors whose change is minus their return (`[rates]`) | keep out: part of the factor definition |
 | `level_factors` | factors that get `macro_level_*` and a nonzero `context_level` (`[oil, gold]`) | keep out: part of the factor definition |
 
 ## Limitations
 
-- BNO starts 2010-06-02, so the first snapshot with a complete 252-bar window falls in
-  mid-2011 rather than early 2011.
+- BNO starts 2010-06-02, so snapshots before about 2011-06 fit oil on fewer than 252 rows
+  (the first is 2011-01-06). They fall before the first fold's training period
+  (2011-06-08 on), so no fold uses them.
 - VXX understates the size of the most extreme volatility days (futures move less than
   spot VIX in a spike), and as an exchange-traded note its price can diverge from the
   futures it tracks when the issuer limits creation.
@@ -151,9 +173,26 @@ params in `model_grid`; the Sweep column says which are tuning choices.
 
 ## Status
 
-Integrated into the shared pipeline, with the macro dataset built by `gnns build-data`; no
-real-data training or final holdout evaluation yet. The temporal GATv2+GRU model is not
-yet migrated. Tests (`tests/graphs/test_macro.py`) use synthetic dates, small fold/window
+Integrated into the shared pipeline, with the macro dataset built by `gnns build-data`.
+The temporal GATv2+GRU model is not yet migrated. No final holdout evaluation.
+
+**First real-data experiments (#22): null result for the graph.** Full write-up, tables and
+run ids: [real-data experiments](../research/macro-sensitivity/real-data-experiments.md).
+On the 9 search folds, 3 seeds per arm, decided on validation IC paired by fold:
+
+- Ran: edge modes (magnitude, signed, shuffled, constant) at raw and percent `beta_scale`,
+  a feature ladder (price → + macro state → + exposures → + interactions), a 24-setting
+  sweep (ridge 10/100/1000, window 126/252, hidden 16/32, lr 0.003/0.01) plus ridge
+  3000/5000, and final runs with backtests.
+- Raw betas were invisible to the model; `percent` made `edges` and `interaction_*` matter
+  and raised GATv2 validation IC by +0.019 (CI +0.001 to +0.037). `percent` is frozen.
+- Real edges do not beat shuffled (−0.008, CI −0.037 to +0.021), and GATv2 does not beat
+  the matched MLP in any arm: macro → ETF edges deliver nothing the MLP's node columns
+  lack. Macro state helps both models.
+- The sweep has no robust winner (best setting best in 1 of 9 folds), tuned test IC
+  (GATv2 0.010, MLP 0.014) is below untuned (0.027), and the top-3 backtest at 3 bps
+  matches SPY at best (MLP 2.72, SPY 2.70, GATv2 2.47 growth of $1, 2015-2023).
+- `lag_bars` robustness was skipped: there is no positive result to stress-test. Tests (`tests/graphs/test_macro.py`) use synthetic dates, small fold/window
 settings and generated prices/macros. They check timing, missingness, layout, labels,
 matched feature access, edge controls, level and inversion settings, serialization,
 disjoint batches, finite gradients, shared training, source provenance logging, reports
