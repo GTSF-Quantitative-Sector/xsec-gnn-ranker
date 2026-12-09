@@ -1,12 +1,13 @@
 """Build the configured graph's snapshots in memory: load -> features -> build each t."""
 
 import logging
+from datetime import date
 from typing import NamedTuple
 
 import polars as pl
 
 from gnns.config import ROOT
-from gnns.data import features, store
+from gnns.data import features, restrict, store, universe
 from gnns.data.snapshot import GraphSnapshot
 from gnns.graphs.base import GraphBuilder
 from gnns.graphs.macro import MacroGraphBuilder
@@ -37,12 +38,24 @@ def build_snapshots(cfg: dict) -> Snapshots:
         raise ValueError(f"unknown builder {graph['builder']!r}; valid: {sorted(BUILDERS)}")
     cls = BUILDERS[graph["builder"]]
     cls.check_config(cfg)  # before any I/O
+    filters = graph.get("universe_filters") or []
+    restrict.check(filters)
 
     root = ROOT / cfg["data_root"]
     lf, price_manifest = store.open(root / graph["universe"] / cfg["data"]["bar"])
     prices = lf.collect()
     feats = features.compute(prices, graph["features"])
     axis = prices["timestamp"].unique().sort()
+    if universe.exists(root, graph["universe"]):
+        # Membership universe: a node must also be in the (filtered) universe table at t
+        # (history still counts every bar, including those from before it joined).
+        members = universe.mask(root, graph["universe"], filters)
+        feats = feats.join(members, on=["timestamp", "ticker"], how="semi")
+    elif filters:
+        raise ValueError(
+            f"graph universe_filters need a membership universe; {graph['universe']!r} has no "
+            "universe table (run gnns build-universe, or remove universe_filters)"
+        )
     sources = cls.load_sources(root, graph.get("sources", {}))
     if clash := sorted(sources.keys() & {"prices", "features"}):
         raise ValueError(f"{graph['builder']}: source names {clash} are reserved")
@@ -59,7 +72,8 @@ def build_snapshots(cfg: dict) -> Snapshots:
         )
 
     eligible = set(feats["timestamp"])
-    built = [builder.build(t) for t in axis.gather_every(cfg["horizon_bars"]) if t in eligible]
+    grid = _snapshot_grid(axis, cfg["data"].get("start"), min_history)
+    built = [builder.build(t) for t in grid.gather_every(cfg["horizon_bars"]) if t in eligible]
     snapshots = [s for s in built if s.target_mask.any()]
     if dropped := [s.timestamp for s in built if not s.target_mask.any()]:
         log.info(
@@ -76,3 +90,24 @@ def build_snapshots(cfg: dict) -> Snapshots:
             "and history"
         )
     return Snapshots(snapshots, manifests, prices)
+
+
+def _snapshot_grid(axis: pl.Series, start: date | None, min_history: int) -> pl.Series:
+    """The bars snapshots may fall on: from the first bar on or after `data.start`, so the
+    `horizon_bars` grid is counted from there and the bars before it are warm-up only.
+    Raises if fewer than `min_history` bars precede it (the data was built for a shorter
+    warm-up). Without a `start` (old configs, tests), every bar."""
+    if start is None:
+        return axis
+    before = axis.filter(axis.dt.date() < start)
+    if before.len() < min_history:
+        raise ValueError(
+            f"graph features.min_history_bars={min_history} needs that many bars before "
+            f"data.start {start}; the built data has {before.len()}. Rebuild with gnns "
+            "build-universe / gnns build-data: they start a warm-up before data.start as long "
+            "as the longest min_history_bars across config/graphs/*.yaml"
+        )
+    grid = axis.filter(axis.dt.date() >= start)
+    if grid.is_empty():
+        raise ValueError(f"data.start {start} is after the last bar {axis[-1]}")
+    return grid
