@@ -29,6 +29,12 @@ model's lift over it is what the nonlinearity adds.
 | `volatility_21`, `volatility_63` | standard deviation of daily returns | reference |
 | `high_distance_252` | close / highest close of the last 252 bars, minus 1 | high and max |
 | `max_return_21` | largest daily return of the last 21 bars | high and max |
+| `bollinger_position_20` | (close − 20-bar average) / 20-bar standard deviation of the close | technical |
+| `bollinger_width_20` | 20-bar standard deviation of the close / 20-bar average | technical |
+| `vwap_distance_20` | close / 20-bar volume-weighted average price, minus 1 | technical |
+| `macd_histogram_12_26_9` | MACD (12- minus 26-bar exponential average) minus its 9-bar average, / close | technical |
+| `chaikin_flow_20` | where each bar closed in its range (−1 low, +1 high), volume-weighted over 20 bars | technical |
+| `ma_ratio_20_50` | 20-bar average close / 50-bar average close, minus 1 | technical |
 
 - **Builder columns** (`extra_model_features`; always in the snapshot, used by the models
   only when listed):
@@ -87,7 +93,23 @@ block ships as the reference arm: one combination, seeds 0, 1 and 2.
 | size and liquidity | `extra_model_features: [log_mktcap, turnover, amihud]` |
 | abnormal volume | `extra_model_features: [abn_volume]` |
 | market risk | `extra_model_features: [beta_spy, idio_vol]` |
-| all | both price features and all six builder columns (15 inputs) |
+| technical | add the six technical entries below to `features.list` (13 inputs) |
+| all except technical | the first four families together (15 inputs) |
+| everything | all five families (21 inputs) |
+
+The technical entries, with lengths fixed in advance (the indicators' usual settings where
+one exists) and never tuned:
+
+    - {name: bollinger_position, bars: 20}
+    - {name: bollinger_width, bars: 20}
+    - {name: vwap_distance, bars: 20}
+    - {name: macd_histogram, fast: 12, slow: 26, signal: 9}
+    - {name: chaikin_flow, bars: 20}
+    - {name: ma_ratio, fast: 20, slow: 50}
+
+"Everything" replaces "all except technical" only if its mean validation IC is higher by more
+than one standard error of their paired fold differences: the technical columns largely
+repeat the price features (issue #29).
 
 1. `gnns sweep` for each arm. Note each parent run id.
 2. `gnns compare <reference> <arm> ...` for the paired validation comparison that decides

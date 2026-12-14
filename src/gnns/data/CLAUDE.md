@@ -78,7 +78,11 @@ macro source's `carried_forward`); `build()` writes every universe and source on
   first, with missing bars as nulls.
 - `momentum` takes an optional `skip`. `high_distance` and `max_return` skip missing bars
   inside their window (a maximum over the bars that exist); `volatility` and `momentum` are
-  null when a bar they need is missing.
+  null when a bar they need is missing. The technical indicators also skip missing bars, but
+  need at least half their window.
+- The technical indicators read `high`, `low` and `volume` besides `close`. `macd_histogram`
+  and `ma_ratio` take `fast`/`slow` instead of `bars`; `features.longest_window` is the one
+  place that turns an entry into the bars it needs.
 - A ticker is eligible at `t` once it has at least `min_history_bars` bar-axis positions
   before `t` (per construction; must be at least the longest feature window).
 - After that, a missing value is filled with that feature's cross-sectional median at

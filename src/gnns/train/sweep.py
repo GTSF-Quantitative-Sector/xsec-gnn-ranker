@@ -32,7 +32,7 @@ from mlflow.entities import Param
 from torch_geometric.data import Data
 
 from gnns.config import git_sha
-from gnns.data.features import FEATURES
+from gnns.data.features import FEATURES, longest_window
 from gnns.graphs.build import BUILDERS
 from gnns.train import run
 from gnns.train.dataset import model_columns
@@ -244,7 +244,7 @@ def required_history(cfg: dict) -> int:
     )
     price = builder.lookbacks().get("prices")
     features = graph["features"]
-    longest = max(s["bars"] for s in features["list"])
+    longest = longest_window(features["list"])
     return max(features["min_history_bars"], longest, price - 1 if price else 0)
 
 

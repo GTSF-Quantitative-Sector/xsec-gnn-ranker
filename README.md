@@ -336,8 +336,10 @@ Available constructions:
 
    Price features (windows in bars): `momentum` (optional `skip`: `{name: momentum, bars:
    252, skip: 21}` is 12-month momentum without the last month), `volatility`,
-   `high_distance` (close against the window's highest close) and `max_return` (the window's
-   largest 1-bar return).
+   `high_distance` (close against the window's highest close), `max_return` (the window's
+   largest 1-bar return), and the technical indicators `bollinger_position`,
+   `bollinger_width`, `vwap_distance`, `chaikin_flow` (each with `bars`), `macd_histogram`
+   (`{fast: 12, slow: 26, signal: 9}`) and `ma_ratio` (`{fast: 20, slow: 50}`).
 
 2. Settings shared by every construction stay in `config/config.yaml`, e.g.
    `horizon_bars: 5`: each label is the return over the next 5 bars, and there is one
