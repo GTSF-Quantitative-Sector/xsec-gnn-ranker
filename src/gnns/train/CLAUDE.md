@@ -43,7 +43,16 @@ loop. This layer reads machine settings.
   `model_grid` combination needs (`required_history`, never below the file value), so all
   are scored on the same folds and node sets. `required_history` reads a builder's
   `lookbacks()` by constructing it on empty inputs, so builders must not touch data in
-  `__init__` (both current builders only store and validate params).
+  `__init__` (the current builders only store and validate params).
+- `results.csv` has `epochs` (trained) and `kept_epoch` (`run.kept_epochs`): many folds
+  keeping an epoch near `max_epochs` means under-trained, one of the first few means early
+  overfitting. Combination names show scalars and lists of numbers; other lists show as `#2`.
+- `walk_forward.search_folds` is the one place that drops the held-out folds; training and
+  `gnns evaluate` both use it.
+- Models: `mlp` takes an int `hidden` with `layers`, or a list of widths; `linear` has no
+  arguments, so a grid key it doesn't take fails before training. The optimizer is AdamW;
+  with the default `weight_decay: 0` it is exactly Adam (tested). Decay applies to every
+  weight, biases included.
 - Only the main process writes MLflow; jobs run one after another (parallelism: #17).
 
 ## Dataset decisions

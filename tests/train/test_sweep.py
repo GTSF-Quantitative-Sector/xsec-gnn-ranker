@@ -160,6 +160,8 @@ def test_expand_is_cartesian_in_grid_order_and_names_list_values_by_position():
     assert [c.index for c in combos] == [0, 1, 2, 3]
     assert combos[1].overrides["features.list"] == lists[1]
     assert combos[1].name == "model.hidden=4, features.list=#2"
+    (shape,) = sweep.expand({"model.hidden": [[16, 8]]})
+    assert shape.name == "model.hidden=[16, 8]"  # numbers are short enough to show
 
 
 def test_apply_sets_nested_paths_and_leaves_the_original_alone():
@@ -207,6 +209,12 @@ def test_fold_val_ic_skips_epochs_without_a_validation_ic():
     hist = [[{"val_ic": nan}, {"val_ic": 0.2}, {"val_ic": 0.1}], [{"val_ic": nan}]]
     assert run.fold_val_ic(hist)[0] == 0.2
     assert run.fold_val_ic(hist)[1] != run.fold_val_ic(hist)[1]  # no IC at all: NaN
+
+
+def test_kept_epoch_is_the_first_with_the_best_validation_ic():
+    nan = float("nan")
+    h = [{"epoch": e, "val_ic": v} for e, v in enumerate([nan, 0.1, 0.3, 0.3, 0.2], 1)]
+    assert run.kept_epochs([h, [{"epoch": 1, "val_ic": nan}]]) == [3, None]
 
 
 def test_bad_combination_fails_before_any_training(tmp_path, monkeypatch):

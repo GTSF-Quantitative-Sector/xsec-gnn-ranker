@@ -50,6 +50,22 @@ def test_run_backtest_writes_tables_charts_and_metrics(tmp_path):
     assert {"gatv2_sharpe_3bps", "mlp_ir_0bps", "gatv2_break_even_bps"} <= m.keys()
 
 
+def test_exit_rank_reports_both_portfolios_and_leaves_the_plain_one_alone(tmp_path):
+    preds = {"mlp": _pred(1)}
+    plain = run_backtest(preds, _refs(DATES), SETTINGS, 5, "1d", tmp_path)
+    off = run_backtest(preds, _refs(DATES), SETTINGS | {"exit_rank": None}, 5, "1d", tmp_path)
+    assert off == plain
+    (tmp_path / "b").mkdir()
+    both = run_backtest(preds, _refs(DATES), SETTINGS | {"exit_rank": 4}, 5, "1d", tmp_path / "b")
+    assert {k: both[k] for k in plain} == plain
+    assert both.keys() - plain.keys() == {k.replace("mlp_", "mlp_buffered_") for k in plain}
+    assert both["mlp_buffered_turnover"] < both["mlp_turnover"]
+    files = {p.name for p in (tmp_path / "b").iterdir()}
+    assert {"rebalances_mlp_buffered.parquet", "3_per_year_buffered.png"} <= files
+    lines = "\n".join(backtest_run.summary_lines(both, [0, 3]))
+    assert "mlp_buffered 3 bps" in lines and "mlp: turnover" in lines
+
+
 def test_rebalance_dates_without_reference_returns_raise(tmp_path):
     with pytest.raises(ValueError, match="1 rebalance dates have no SPY or BIL"):
         run_backtest({"gatv2": _pred(0)}, _refs(DATES[:-1]), SETTINGS, 5, "1d", tmp_path)

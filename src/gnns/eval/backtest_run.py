@@ -22,6 +22,7 @@ from gnns.eval import backtest as bt
 from gnns.eval import metrics, plots
 
 REFS = ("benchmark", "risk_free")  # keys in `backtest:`, each a benchmarks-universe ticker
+BUFFERED = "_buffered"  # ends a model's label for its portfolio with the hold buffer
 
 
 class BenchmarksMissing(Exception):
@@ -60,39 +61,56 @@ def run_backtest(
     out: Path,
 ) -> dict[str, float]:
     """Simulate each model, write per-rebalance tables and charts to `out`, and return
-    metrics keyed `<model>_<metric>`. One rebalance every `horizon_bars` bars of `bar`."""
+    metrics keyed `<model>_<metric>`, plus `<model>_buffered_<metric>` when `exit_rank` is
+    set. One rebalance every `horizon_bars` bars of `bar`."""
     per_year = metrics.bars_per_year(bar) / horizon_bars  # rebalances per year
-    universe = metrics.universe_returns(next(iter(preds.values()))).rename({"ret": "universe"})
-    rebalances, results = {}, {}
-    for label, pred in preds.items():
-        try:
-            p = bt.simulate(pred, settings["top_k"], settings["weighting"])
-        except ValueError as e:
-            e.add_note(f"model: {label}")
-            raise
-        missing = p.join(refs, on="timestamp", how="anti")
-        if missing.height:
-            raise ValueError(
-                f"{missing.height} rebalance dates have no {settings['benchmark']} or "
-                f"{settings['risk_free']} return, first {missing['timestamp'][0]}"
-            )
-        p = p.join(refs, on="timestamp").join(universe, on="timestamp")
+    rebalances = portfolios(preds, refs, settings)
+    results = {}
+    for label, p in rebalances.items():
         p.write_parquet(out / f"rebalances_{label}.parquet")
-        rebalances[label] = p
         summary = bt.summarize(p, settings["cost_bps"], per_year)
         results |= {f"{label}_{k}": v for k, v in summary.items()}
-    years = {
-        f"{label} {bps:g} bps": bt.yearly(p, bps, per_year)
-        for label, p in rebalances.items()
-        for bps in settings["cost_bps"]
-    }
     plots.backtest_equity(
         rebalances, settings["cost_bps"], settings["benchmark"], out / "1_equity.png"
     )
     plots.backtest_drawdown(rebalances, settings["cost_bps"], out / "2_drawdown.png")
     held = f"each held {horizon_bars} bars of {bar}"
-    plots.backtest_per_year(years, held, out / "3_per_year.png")
+    for suffix in ("", BUFFERED) if settings.get("exit_rank") is not None else ("",):
+        years = {
+            f"{label}{suffix} {bps:g} bps": bt.yearly(rebalances[label + suffix], bps, per_year)
+            for label in preds
+            for bps in settings["cost_bps"]
+        }
+        plots.backtest_per_year(years, held, out / f"3_per_year{suffix}.png")
     return results
+
+
+def portfolios(
+    preds: dict[str, pl.DataFrame], refs: pl.DataFrame, settings: dict
+) -> dict[str, pl.DataFrame]:
+    """Each model's rebalance table (`simulate`, plus the `benchmark`, `risk_free` and
+    equal-weight `universe` returns), keyed by its label; with `exit_rank`, also the same
+    predictions traded with the hold buffer, keyed `<label>_buffered`."""
+    rules = {"": None}
+    if (exit_rank := settings.get("exit_rank")) is not None:
+        rules[BUFFERED] = exit_rank
+    out = {}
+    for label, pred in preds.items():
+        universe = metrics.universe_returns(pred).rename({"ret": "universe"})
+        for suffix, rank in rules.items():
+            try:
+                p = bt.simulate(pred, settings["top_k"], settings["weighting"], rank)
+            except ValueError as e:
+                e.add_note(f"model: {label}")
+                raise
+            missing = p.join(refs, on="timestamp", how="anti")
+            if missing.height:
+                raise ValueError(
+                    f"{missing.height} rebalance dates have no {settings['benchmark']} or "
+                    f"{settings['risk_free']} return, first {missing['timestamp'][0]}"
+                )
+            out[label + suffix] = p.join(refs, on="timestamp").join(universe, on="timestamp")
+    return out
 
 
 def reference_returns(run_cfg: dict, settings: dict, data_root: str) -> tuple[pl.DataFrame, dict]:

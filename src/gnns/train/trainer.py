@@ -15,9 +15,14 @@ from gnns.eval.metrics import daily_ic, ic_summary
 def train_fold(
     model: nn.Module, train: list[Data], val: list[Data], cfg: dict, loss_fn, device: str
 ) -> tuple[nn.Module, list[dict]]:
-    """Adam for up to `max_epochs`; stop after `patience` epochs without a better mean
-    validation IC and restore the best weights. Returns (model, per-epoch history)."""
-    opt = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+    """AdamW for up to `max_epochs`; stop after `patience` epochs without a better mean
+    validation IC and restore the best weights. Returns (model, per-epoch history).
+
+    `weight_decay` (default 0) is decoupled from the gradient step; at 0, AdamW is exactly
+    Adam."""
+    opt = torch.optim.AdamW(
+        model.parameters(), lr=cfg["lr"], weight_decay=cfg.get("weight_decay", 0.0)
+    )
     loader = DataLoader(
         train,  # type: ignore[arg-type]
         batch_size=cfg["batch_size"],

@@ -103,7 +103,8 @@ of the graph's universe from the same build, which must be in `data.universes`),
 validates and returns the dataset unwritten, and the build writes it as
 `<path>/<source name>.parquet` together with the universes. Its manifest adds `bar`, `start` and `end` to the source's own fields.
 Columns and fields per source are in that construction's doc (`docs/graphs/<name>.md`,
-"Datasets needed").
+"Datasets needed"). A source without a `kind` is a dataset something else builds, e.g. the
+universe table or the benchmarks read by `features_only`.
 
 A dataset is rebuilt in full, never appended to: new splits/dividends rescale history.
 Writes are atomic (write temp, then rename), and nothing is written if validation fails.
@@ -476,7 +477,8 @@ of it — `gnns.data.labels.forward_returns` supplies them to training and eval.
   stable across snapshots; track nodes across time by `node_id`.
 - **Column blocks:** `x[i, j] == 0` wherever `feature_owner[j] != node_type[i]`.
 - `x`, `edge_weight`, `edge_attr` are finite; `edge_weight >= 0`.
-- `edge_index` values are in `[0, N)`; no self-loops (models add their own).
+- `edge_index` values are in `[0, N)`; no self-loops (models add their own). A construction
+  without edges has `E = 0` on every snapshot (e.g. `features_only`).
 - Undirected relations are stored in both directions with equal weight and attributes.
 - A snapshot round-trips through a file losslessly. Files saved before `feature_prescaled`
   existed load with it all `False`.

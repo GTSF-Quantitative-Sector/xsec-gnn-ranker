@@ -34,6 +34,39 @@ def test_values_match_hand_calculation():
     assert out["volatility_3"].to_list() == pytest.approx(expected)
 
 
+def _one(name: str, closes: list[float | None], **params) -> list[float]:
+    """The feature's values for ticker A over every bar with enough history. Ticker B trades
+    every day, so a day A misses is still on the bar axis."""
+    spec = {"name": name, **params}
+    cfg = {"min_history_bars": params["bars"], "list": [spec]}
+    flat: list[float | None] = [1.0] * len(closes)
+    out = features.compute(_prices({"A": closes, "B": flat}), cfg)
+    return out.filter(pl.col("ticker") == "A")[features.column_names([spec])[0]].to_list()
+
+
+def test_momentum_skip_leaves_out_the_latest_bars():
+    closes: list[float | None] = [10, 11, 12, 15, 9]
+    assert _one("momentum", closes, bars=3, skip=1) == pytest.approx([12 / 10 - 1, 15 / 11 - 1])
+    assert _one("momentum", closes, bars=3, skip=0) == _one("momentum", closes, bars=3)
+    assert features.column_names([{"name": "momentum", "bars": 3, "skip": 1}]) == ["momentum_3_1"]
+    with pytest.raises(ValueError, match="skip must be in"):
+        _one("momentum", closes, bars=3, skip=3)
+
+
+def test_high_distance_and_max_return_match_hand_calculation():
+    closes: list[float | None] = [10, 20, 12, 15, 18]
+    # Highest of the last 3 closes: bar 3 -> 20, bar 4 -> 18.
+    assert _one("high_distance", closes, bars=3) == pytest.approx([15 / 20 - 1, 0.0])
+    assert _one("max_return", closes, bars=3) == pytest.approx([1.0, 15 / 12 - 1])
+
+
+def test_high_distance_and_max_return_skip_a_missing_bar():
+    closes: list[float | None] = [10, None, 12, 15, 18]
+    assert _one("high_distance", closes, bars=3) == pytest.approx([0.0, 0.0])
+    # The returns into and out of the missing bar don't exist; the others still count.
+    assert _one("max_return", closes, bars=3) == pytest.approx([15 / 12 - 1, 15 / 12 - 1])
+
+
 def test_missing_bar_is_median_filled_across_tickers():
     closes = {"A": [10, 11, 12, 13], "B": [10, 10, 10, 11], "C": [10, 12, 12, None, 12]}
     out = features.compute(_prices(closes), {**CFG, "list": [{"name": "momentum", "bars": 1}]})
@@ -55,8 +88,14 @@ def test_no_lookahead_truncating_the_future_changes_nothing():
     closes["B"][20] = None
     prices = _prices(closes)
     cutoff = prices["timestamp"].sort()[25]
-    full = features.compute(prices, CFG).filter(pl.col("timestamp") <= cutoff)
-    truncated = features.compute(prices.filter(pl.col("timestamp") <= cutoff), CFG)
+    extra = [
+        {"name": "momentum", "bars": 5, "skip": 2},
+        {"name": "high_distance", "bars": 5},
+        {"name": "max_return", "bars": 5},
+    ]
+    cfg = {"min_history_bars": 5, "list": CFG["list"] + extra}
+    full = features.compute(prices, cfg).filter(pl.col("timestamp") <= cutoff)
+    truncated = features.compute(prices.filter(pl.col("timestamp") <= cutoff), cfg)
     assert_frame_equal(full, truncated)
 
 

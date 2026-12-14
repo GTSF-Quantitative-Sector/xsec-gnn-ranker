@@ -12,9 +12,12 @@ import polars as pl
 log = logging.getLogger(__name__)
 
 
-def momentum(bars: int) -> pl.Expr:
-    """Return over the last `bars` bars."""
-    return pl.col("close") / pl.col("close").shift(bars) - 1
+def momentum(bars: int, skip: int = 0) -> pl.Expr:
+    """Return from `bars` bars ago to `skip` bars ago, e.g. bars 252, skip 21 = the classic
+    12-month momentum that leaves out the last month."""
+    if not 0 <= skip < bars:
+        raise ValueError(f"momentum: skip must be in [0, bars), got bars={bars}, skip={skip}")
+    return pl.col("close").shift(skip) / pl.col("close").shift(bars) - 1
 
 
 def volatility(bars: int) -> pl.Expr:
@@ -22,7 +25,23 @@ def volatility(bars: int) -> pl.Expr:
     return (pl.col("close") / pl.col("close").shift(1) - 1).rolling_std(bars)
 
 
-FEATURES: dict[str, Callable[..., pl.Expr]] = {"momentum": momentum, "volatility": volatility}
+def high_distance(bars: int) -> pl.Expr:
+    """Close relative to the highest close of the last `bars` bars: 0 at the high, negative
+    below it. Missing bars are skipped, so one halt does not empty the window."""
+    return pl.col("close") / pl.col("close").rolling_max(bars, min_samples=1) - 1
+
+
+def max_return(bars: int) -> pl.Expr:
+    """Largest 1-bar return of the last `bars` bars (missing ones skipped)."""
+    return (pl.col("close") / pl.col("close").shift(1) - 1).rolling_max(bars, min_samples=1)
+
+
+FEATURES: dict[str, Callable[..., pl.Expr]] = {
+    "momentum": momentum,
+    "volatility": volatility,
+    "high_distance": high_distance,
+    "max_return": max_return,
+}
 
 
 def column_names(specs: list[dict]) -> list[str]:

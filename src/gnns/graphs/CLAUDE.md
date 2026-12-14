@@ -46,6 +46,11 @@ correlation builder that exercises the pipeline end to end.
 - `build_snapshots` checks the graph's `features.min_history_bars` covers the builder's
   price window.
 - Use `stats.pairwise_corr` (vectorized, gap-aware) rather than per-pair loops.
+- `features_only` (issue #29) has no edges: it is for models that score each stock alone,
+  with the same pipeline around them. It adds size, liquidity, abnormal-volume and
+  market-risk columns from the universe table and SPY, both named under `sources:` without a
+  `kind` (other commands build them). It always computes all its columns; the graph file's
+  `extra_model_features` picks the ones the models see.
 - The sector-ETF builder is fully connected. Real builders on large universes must
   sparsify (graphical lasso, top-k): 1,500 fully connected nodes is ~2.25M edges/snapshot.
 

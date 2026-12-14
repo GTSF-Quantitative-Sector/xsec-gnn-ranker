@@ -76,6 +76,9 @@ macro source's `carried_forward`); `build()` writes every universe and source on
   (e.g. `momentum_20`).
 - Windows count positions on the bar axis: each ticker is spread onto the full axis
   first, with missing bars as nulls.
+- `momentum` takes an optional `skip`. `high_distance` and `max_return` skip missing bars
+  inside their window (a maximum over the bars that exist); `volatility` and `momentum` are
+  null when a bar they need is missing.
 - A ticker is eligible at `t` once it has at least `min_history_bars` bar-axis positions
   before `t` (per construction; must be at least the longest feature window).
 - After that, a missing value is filled with that feature's cross-sectional median at

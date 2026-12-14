@@ -191,17 +191,25 @@ def check_key(cfg: dict, grid: str, key: str) -> None:
 
 
 def expand(grid: dict[str, list]) -> list[Combo]:
-    """Every combination of the grid's values (Cartesian product), in grid order."""
+    """Every combination of the grid's values (Cartesian product), in grid order. Names show
+    a value, or its position in the grid (#1, #2, ...) when it is a long structure."""
     keys = list(grid)
     combos = []
     for index, picks in enumerate(itertools.product(*(range(len(grid[k])) for k in keys))):
         values = {k: grid[k][i] for k, i in zip(keys, picks, strict=True)}
         name = ", ".join(
-            f"{k}={v}" if not isinstance(v, list | dict) else f"{k}=#{i + 1}"
+            f"{k}={v}" if _readable(v) else f"{k}=#{i + 1}"
             for (k, v), i in zip(values.items(), picks, strict=True)
         )
         combos.append(Combo(index, values, name))
     return combos
+
+
+def _readable(value: Any) -> bool:
+    """Short enough to name a combination by: a scalar, or a list of numbers (layer widths)."""
+    if isinstance(value, list):
+        return all(isinstance(v, int | float) for v in value)
+    return not isinstance(value, dict)
 
 
 def apply(cfg: dict, overrides: dict[str, Any]) -> dict:
@@ -327,9 +335,12 @@ def _stage(
                         "label": r.label,
                         "val_ic": ic,
                         "epochs": len(h),
+                        "kept_epoch": kept,
                         "run_id": run_id,
                     }
-                    for fold, (ic, h) in enumerate(zip(fold_val, r.histories, strict=True), 1)
+                    for fold, (ic, h, kept) in enumerate(
+                        zip(fold_val, r.histories, run.kept_epochs(r.histories), strict=True), 1
+                    )
                 )
                 results[seed] = r
                 scores.append(summary[r.label]["val_ic"])
