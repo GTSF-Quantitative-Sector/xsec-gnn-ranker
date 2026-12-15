@@ -169,6 +169,28 @@ def test_compare_pairs_arms_by_fold(toy):
     assert not any("test" in c or c.startswith("mean_ic") for c in table.columns)  # validation only
 
 
+def test_compare_on_returns_pairs_sweeps_trained_on_different_targets(toy):
+    ref = sweep.sweep(toy)
+    toy["graph"]["target"] = {"neutralize": ["volatility_5"]}
+    arm = sweep.sweep(toy)
+
+    def results(r):
+        return pl.read_csv(download_artifacts(run_id=r.parent_run_id, artifact_path="results.csv"))
+
+    raw, neutral = results(ref), results(arm)
+    assert raw["val_ic_return"].to_list() == pytest.approx(raw["val_ic"].to_list(), nan_ok=True)
+    assert neutral["val_ic_return"].to_list() != pytest.approx(neutral["val_ic"].to_list())
+    table, changed = cmp.compare([ref.parent_run_id, arm.parent_run_id], on="val_ic_return")
+    assert changed[arm.parent_run_id] == {"graph.target": {"neutralize": ["volatility_5"]}}
+    stage1 = neutral.filter(pl.col("stage") == 1)
+    folds = stage1.group_by("fold").agg(pl.col("val_ic_return").mean()).sort("fold")
+    row = table.row(1, named=True)
+    assert row["val_ic_return"] == pytest.approx(folds["val_ic_return"].mean())
+    assert "val_ic" not in table.columns
+    with pytest.raises(ValueError, match="val_ic or val_ic_return"):
+        cmp.compare([ref.parent_run_id], on="ic")
+
+
 def test_compare_refuses_sweeps_on_other_data_folds_or_seeds(toy, tmp_path):
     ref = sweep.sweep(toy).parent_run_id
     toy["graph"]["sweep"] = GRID | {"seeds": [0, 2]}

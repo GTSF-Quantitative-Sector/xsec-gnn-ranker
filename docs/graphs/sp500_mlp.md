@@ -84,7 +84,8 @@ Also fixed in advance, never tuned: `dropout: 0.0`, `top_k: 25`, `exit_rank: 50`
 
 Edit this construction's graph file in the working tree; don't commit per-arm edits. Each
 feature arm is its own `gnns sweep`, so its linear baseline has the same inputs. The sweep
-block ships as the reference arm: one combination, seeds 0, 1 and 2.
+block ships with the frozen features: one combination, seeds 0, 1 and 2. The arms below
+were run from the reference's 7 price features.
 
 | Arm | Change from the reference |
 | :-- | :-- |
@@ -145,6 +146,13 @@ repeat the price features (issue #29).
 
 ## Status
 
-Code complete, no arm run yet (issue #29). The snapshots build: 805 weekly dates from
-2010-01-04 to 2025-12-26, 489 to 500 stocks each (median 498), 10 search folds testing 2014
-to 2023 and 2 held-out folds (2024, 2025).
+Features frozen (issue #29): the reference's 7 price features plus high and max, size and
+liquidity, abnormal volume and market risk, 15 inputs. Chosen on validation IC by the
+issue's rules; every arm's gain over the reference was within noise, and the technical
+indicators did not beat the 15-input set. The models' scores mostly rank stocks by low
+volatility (rank correlation with `volatility_63` about −0.85).
+
+Next: the same 15 features trained on `target: {neutralize: [volatility_63]}`, compared
+with the raw target on validation IC against the forward return (`gnns compare --on
+return`). The snapshots: 805 weekly dates from 2010-01-04 to 2025-12-26, 489 to 500 stocks
+each (median 498), 10 search folds testing 2014 to 2023 and 2 held-out folds (2024, 2025).

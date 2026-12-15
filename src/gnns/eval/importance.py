@@ -15,7 +15,7 @@ from gnns.train.trainer import predict
 
 
 def _ic(model: nn.Module, samples: list[Data], device: str) -> float:
-    return ic_summary(daily_ic(predict(model, samples, device)))["mean_ic"]
+    return ic_summary(daily_ic(predict(model, samples, device), against="target"))["mean_ic"]
 
 
 def _permutation(node_type: Tensor, gen: torch.Generator) -> Tensor:

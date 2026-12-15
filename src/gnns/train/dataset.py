@@ -30,12 +30,42 @@ def build_dataset(
 ) -> list[Data]:
     """One `Data` per snapshot with start <= timestamp <= end (inclusive, e.g. a fold period)."""
     node_cols, edge_cols = model_columns(cfg["graph"])
+    neutralize = target_spec(cfg["graph"])
     by_t = labels.partition_by("timestamp", as_dict=True)
     return [
-        to_data(s, by_t.get((s.timestamp,)), node_cols, edge_cols, cfg["normalize"])
+        to_data(s, by_t.get((s.timestamp,)), node_cols, edge_cols, cfg["normalize"], neutralize)
         for s in snapshots
         if start <= s.timestamp <= end
     ]
+
+
+def target_spec(graph: dict) -> list[str]:
+    """The snapshot columns the training target is neutralized against (graph `target:`
+    block, `neutralize: [...]`); [] = train on the raw forward return."""
+    spec = graph.get("target") or {}
+    if unknown := sorted(spec.keys() - {"neutralize"}):
+        raise ValueError(f"graph target: unknown keys {unknown}; valid: ['neutralize']")
+    cols = spec.get("neutralize") or []
+    if not isinstance(cols, list) or not all(isinstance(c, str) for c in cols):
+        raise ValueError(f"graph target.neutralize must be a list of column names, got {cols!r}")
+    return cols
+
+
+def neutral_target(y: np.ndarray, mask: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """Rank of `y` among the `mask` nodes, minus its least-squares fit on the ranks of the
+    columns of `z` (all scaled to [-1, 1], with an intercept): what those columns don't
+    explain at this date. NaN outside `mask`. Uses this date's labels only."""
+    out = np.full(len(y), np.nan, dtype=np.float64)
+    if mask.sum() < 2:
+        out[mask] = 0.0
+        return out
+    if not np.isfinite(z[mask]).all():
+        raise ValueError("target.neutralize: a ranked node has no value in a neutralizing column")
+    r = _rank(y[mask].astype(np.float64))
+    design = np.column_stack([np.ones(mask.sum()), *(_rank(c) for c in z[mask].T.astype(float))])
+    coef = np.linalg.lstsq(design, r, rcond=None)[0]
+    out[mask] = r - design @ coef
+    return out
 
 
 def to_data(
@@ -44,8 +74,12 @@ def to_data(
     node_cols: list[str],
     edge_cols: list[str],
     how: str,
+    neutralize: list[str] | None = None,
 ) -> Data:
-    """Select model columns, normalize them, and attach labels; nodes are never dropped."""
+    """Select model columns, normalize them, and attach labels; nodes are never dropped.
+
+    `y` is the training target: the forward return, or with `neutralize` its rank net of
+    those snapshot columns (`neutral_target`). `ret` is always the forward return."""
     cols = _indices(s.feature_names, node_cols, "node")
     x = normalize(s.x[:, cols], s.node_type, s.feature_owner[cols], how, s.feature_prescaled[cols])
     edge_attr = s.edge_attr[:, _indices(s.edge_attr_names, edge_cols, "edge")]
@@ -58,12 +92,17 @@ def to_data(
     y = np.array([fwd.get(n, np.nan) for n in s.node_ids], dtype=np.float32)
     # Ranked nodes with a label count in the loss and IC; the rest still pass messages.
     label_mask = s.target_mask & np.isfinite(y)
+    target = y
+    if neutralize:
+        z = s.x[:, _indices(s.feature_names, neutralize, "target.neutralize")]
+        target = neutral_target(y, label_mask, z).astype(np.float32)
     return Data(
         x=torch.from_numpy(x),
         edge_index=torch.from_numpy(s.edge_index),
         edge_weight=torch.from_numpy(s.edge_weight),
         edge_attr=torch.from_numpy(np.ascontiguousarray(edge_attr)),
-        y=torch.from_numpy(np.nan_to_num(y)),
+        y=torch.from_numpy(np.nan_to_num(target)),
+        ret=torch.from_numpy(np.nan_to_num(y)),
         label_mask=torch.from_numpy(label_mask),
         target_mask=torch.from_numpy(s.target_mask),
         node_type=torch.from_numpy(s.node_type),

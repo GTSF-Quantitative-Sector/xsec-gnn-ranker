@@ -20,12 +20,13 @@ def labeled(pred: pl.DataFrame) -> pl.DataFrame:
     return pred.filter(pl.col("fwd_return").is_not_null() & pl.col("fwd_return").is_not_nan())
 
 
-def daily_ic(pred: pl.DataFrame) -> pl.DataFrame:
-    """Spearman rank IC between score and forward return at each timestamp."""
+def daily_ic(pred: pl.DataFrame, against: str = "fwd_return") -> pl.DataFrame:
+    """Spearman rank IC between score and forward return (or another column, e.g. the
+    training `target`) at each timestamp."""
     return (
         labeled(pred)
         .group_by("timestamp")
-        .agg(ic=pl.corr("score", "fwd_return", method="spearman"))
+        .agg(ic=pl.corr("score", against, method="spearman"))
         .filter(pl.col("ic").is_finite())
         .sort("timestamp")
     )

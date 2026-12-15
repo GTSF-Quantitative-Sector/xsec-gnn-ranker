@@ -73,8 +73,13 @@ loop. This layer reads machine settings.
 - Model node columns = the construction's `features.list` columns plus builder-added
   columns listed in its graph file's `extra_model_features` (default `[]`); edge columns
   only those in `model_edge_attrs` (default `[]`).
-- `y` is the raw forward return (`gnns.data.labels`); losses that need ranks rank inside
-  the loss.
+- `y` is the training target and `ret` the raw forward return (`gnns.data.labels`); losses
+  that need ranks rank inside the loss. Without a graph `target:` block `y` = `ret`. With
+  `target: {neutralize: [cols]}`, `y` is the forward return's rank at `t` net of a
+  least-squares fit on those snapshot columns' ranks (`neutral_target`), over the labeled
+  ranked nodes. It uses only that date's labels, like the raw label. Histories log
+  `val_ic` (against `y`, picks the epoch) and `val_ic_return`; `results.csv` has both at
+  the kept epoch.
 - Nodes without a label stay in the graph (they still pass messages) and are excluded
   from the loss and IC via `label_mask`: whether a label exists depends on bars after `t`.
 - Normalizes those features cross-sectionally at each `t`, per node type, using one

@@ -18,6 +18,9 @@ def train_fold(
     """AdamW for up to `max_epochs`; stop after `patience` epochs without a better mean
     validation IC and restore the best weights. Returns (model, per-epoch history).
 
+    `val_ic` is against the training target, which picks the epoch; `val_ic_return` is
+    against the forward return (the same number unless the graph has a `target:` block).
+
     `weight_decay` (default 0) is decoupled from the gradient step; at 0, AdamW is exactly
     Adam."""
     opt = torch.optim.AdamW(
@@ -40,8 +43,17 @@ def train_fold(
             loss.backward()
             opt.step()
             total += loss.item() * batch.num_graphs
-        val_ic = ic_summary(daily_ic(predict(model, val, device)))["mean_ic"]
-        history.append({"epoch": epoch, "train_loss": total / len(train), "val_ic": val_ic})
+        scored = predict(model, val, device)
+        val_ic = ic_summary(daily_ic(scored, against="target"))["mean_ic"]
+        val_ic_return = ic_summary(daily_ic(scored))["mean_ic"]
+        history.append(
+            {
+                "epoch": epoch,
+                "train_loss": total / len(train),
+                "val_ic": val_ic,
+                "val_ic_return": val_ic_return,
+            }
+        )
         if val_ic > best_ic:
             best_ic, best_state, wait = val_ic, copy.deepcopy(model.state_dict()), 0
         else:
@@ -54,8 +66,10 @@ def train_fold(
 
 @torch.no_grad()
 def predict(model: nn.Module, samples: list[Data], device: str) -> pl.DataFrame:
-    """(timestamp, ticker, score, fwd_return) for every ranked (target) node at every date
-    whose label window is complete; `fwd_return` is null where a node has no label.
+    """(timestamp, ticker, score, fwd_return, target) for every ranked (target) node at
+    every date whose label window is complete; `fwd_return` (the forward return) and
+    `target` (what the model was trained on, the same unless the graph has a `target:`
+    block) are null where a node has no label.
 
     Dates in the last `horizon_bars + 1` bars (no labels yet) give no rows, so a consumer
     never sees a null return there. Metrics drop null returns; the backtest raises if it
@@ -70,6 +84,7 @@ def predict(model: nn.Module, samples: list[Data], device: str) -> pl.DataFrame:
         keep = d["target_mask"].cpu().numpy()
         labeled = d["label_mask"].cpu().numpy()[keep]
         y = d["y"].cpu().numpy()[keep]
+        ret = d["ret"].cpu().numpy()[keep] if "ret" in d else y
         scores = model(d).cpu().numpy()
         frames.append(
             pl.DataFrame(
@@ -78,13 +93,15 @@ def predict(model: nn.Module, samples: list[Data], device: str) -> pl.DataFrame:
                     "ticker": [t for t, m in zip(d["node_ids"], keep, strict=True) if m],
                     "score": scores[keep],
                     "fwd_return": [
-                        float(v) if ok else None for v, ok in zip(y, labeled, strict=True)
+                        float(v) if ok else None for v, ok in zip(ret, labeled, strict=True)
                     ],
+                    "target": [float(v) if ok else None for v, ok in zip(y, labeled, strict=True)],
                 },
                 schema_overrides={
                     "ticker": pl.String,
                     "score": pl.Float32,
                     "fwd_return": pl.Float32,
+                    "target": pl.Float32,
                 },
             )
         )
@@ -95,6 +112,7 @@ def predict(model: nn.Module, samples: list[Data], device: str) -> pl.DataFrame:
                 "ticker": pl.String,
                 "score": pl.Float32,
                 "fwd_return": pl.Float32,
+                "target": pl.Float32,
             }
         )
     return pl.concat(frames)

@@ -31,6 +31,7 @@ validation IC over seeds. Tuned values are then frozen in the graph file (below)
 | graph file §2 | `features.min_history_bars` | derived (`>=` longest window) | set by the sweep | fixed at stage-1 winner |
 | graph file §1 | `builder`, `universe`, `sources` | defines the construction | fixed | fixed |
 | graph file §3–4 | `model.name`, `baseline.name` | architecture | fixed (separate sweeps) | fixed |
+| graph file | `target.*` | training target, both models | fixed (separate sweeps, `gnns compare --on return`) | fixed |
 | config.yaml | `horizon_bars` | defines the strategy | fixed (horizon experiment below) | fixed |
 | config.yaml | `walk_forward.*` (window, train/val/test bars) | experiment design | fixed (sensitivity checks only) | fixed |
 | config.yaml | `walk_forward.holdout_start` | grading line | fixed (may move later, never earlier) | fixed |

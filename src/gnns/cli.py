@@ -40,6 +40,13 @@ def main() -> None:
     )
     cmp.add_argument("run_ids", nargs="+", help="sweep parent run ids; the first is the reference")
     cmp.add_argument("--csv", help="also write the full table (with per-fold ICs) to this file")
+    cmp.add_argument(
+        "--on",
+        choices=["target", "return"],
+        default="target",
+        help="validation IC against each sweep's training target (default) or the forward "
+        "return (to compare sweeps trained on different targets)",
+    )
     ev = sub.add_parser(
         "evaluate", help="evaluate a sweep's final runs on the test periods, seeds averaged"
     )
@@ -77,7 +84,7 @@ def main() -> None:
     elif args.command == "backtest":
         _backtest(args.run_id, cfg)
     elif args.command == "compare":
-        _compare(args.run_ids, args.csv)
+        _compare(args.run_ids, args.csv, "val_ic_return" if args.on == "return" else "val_ic")
     elif args.command == "evaluate":
         _evaluate(args.run_id, cfg)
 
@@ -137,10 +144,10 @@ def _table(df: pl.DataFrame) -> str:
         return str(df)
 
 
-def _compare(run_ids: list[str], csv: str | None) -> None:
+def _compare(run_ids: list[str], csv: str | None, on: str) -> None:
     from gnns.eval.compare import compare
 
-    table, changed = compare(run_ids)
+    table, changed = compare(run_ids, on)
     if csv:
         table.write_csv(csv)
     for (stage,), part in table.group_by("stage", maintain_order=True):

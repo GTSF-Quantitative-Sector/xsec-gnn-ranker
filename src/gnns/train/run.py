@@ -152,8 +152,13 @@ def summarize(results: dict[str, Trained], cfg: dict, test: bool = True) -> dict
     per_year = metrics.bars_per_year(cfg["data"]["bar"]) / cfg["horizon_bars"]  # rebalances
     out = {}
     for label, r in results.items():
-        fold_val = fold_val_ic(r.histories)
-        s: dict = {"val_ic": sum(fold_val) / len(fold_val), "fold_val_ic": fold_val}
+        fold_val, fold_ret = fold_val_ic(r.histories), fold_val_ic_return(r.histories)
+        s: dict = {
+            "val_ic": sum(fold_val) / len(fold_val),
+            "fold_val_ic": fold_val,
+            "val_ic_return": sum(fold_ret) / len(fold_ret),
+            "fold_val_ic_return": fold_ret,
+        }
         if test:
             s |= _test_summary(r.predictions, per_year)
         if r.importances is not None:
@@ -201,6 +206,17 @@ def fold_val_ic(histories: list[list[dict]]) -> list[float]:
         max((ic for e in h if not math.isnan(ic := e["val_ic"])), default=math.nan)
         for h in histories
     ]
+
+
+def fold_val_ic_return(histories: list[list[dict]]) -> list[float]:
+    """Each fold's validation IC against the forward return at the kept epoch. Equals
+    `fold_val_ic` unless the graph has a `target:` block; compares runs trained on
+    different targets."""
+    out = []
+    for h, kept in zip(histories, kept_epochs(histories), strict=True):
+        e = next((e for e in h if e["epoch"] == kept), None)
+        out.append(math.nan if e is None else e.get("val_ic_return", e["val_ic"]))
+    return out
 
 
 def kept_epochs(histories: list[list[dict]]) -> list[int | None]:

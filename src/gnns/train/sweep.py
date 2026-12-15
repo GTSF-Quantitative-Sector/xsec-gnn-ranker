@@ -325,6 +325,7 @@ def _stage(
                     run_name=f"stage {stage} #{c.index} seed {seed}",
                 )
                 fold_val = summary[r.label]["fold_val_ic"]
+                fold_ret = summary[r.label]["fold_val_ic_return"]
                 rows.extend(
                     {
                         "stage": stage,
@@ -334,12 +335,20 @@ def _stage(
                         "fold": fold,
                         "label": r.label,
                         "val_ic": ic,
+                        "val_ic_return": ic_ret,
                         "epochs": len(h),
                         "kept_epoch": kept,
                         "run_id": run_id,
                     }
-                    for fold, (ic, h, kept) in enumerate(
-                        zip(fold_val, r.histories, run.kept_epochs(r.histories), strict=True), 1
+                    for fold, (ic, ic_ret, h, kept) in enumerate(
+                        zip(
+                            fold_val,
+                            fold_ret,
+                            r.histories,
+                            run.kept_epochs(r.histories),
+                            strict=True,
+                        ),
+                        1,
                     )
                 )
                 results[seed] = r

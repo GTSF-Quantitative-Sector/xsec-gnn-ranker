@@ -366,7 +366,10 @@ Needs the construction's universe and the `benchmarks` universe built (`gnns bui
    itself an `mlp`), plus `extra_model_features` and `model_edge_attrs` if a builder adds
    columns the model should see. An `mlp`'s `hidden` is one width repeated `layers` times, or
    a list with one width per hidden layer (`hidden: [16, 8]`, without `layers`). `linear`
-   takes no arguments.
+   takes no arguments. Both models train on the forward return, or, with a `target:` block,
+   on its rank net of some snapshot columns at each date (`target: {neutralize:
+   [volatility_63]}`: what volatility doesn't explain). Early stopping uses that target;
+   test metrics and backtests always use the forward return.
 2. Shared settings in `config/config.yaml`: `train` (loss, learning rate, weight decay,
    batch size, epochs, early-stopping patience, seed), `eval` (quantiles, permutation
    repeats, rolling-IC window, `gnns evaluate`'s `factors` and `split_year`), `backtest` (see
@@ -456,7 +459,7 @@ stay. There is no resume: rerunning starts over.
 
 ### Compare sweeps (to choose settings)
 
-    gnns compare <reference> [<sweep> ...] [--csv table.csv]
+    gnns compare <reference> [<sweep> ...] [--csv table.csv] [--on return]
 
 Takes the parent run ids of finished sweeps and compares every combination, per stage, with
 the first sweep's winner: validation IC averaged over seeds within each fold, then the
@@ -464,7 +467,9 @@ difference over folds with its standard error, 95% confidence interval (Student 
 folds won, plus the spread over seeds and the median and largest kept epoch. With one sweep
 it compares the sweep's combinations with its own winner. It prints what else differs between
 the sweeps' settings, and stops if they ran on different dataset builds, folds or seeds. It
-reads validation results only. `--csv` also saves each fold's validation IC.
+reads validation results only. `--csv` also saves each fold's validation IC. `--on return`
+compares the validation IC against the forward return instead of each sweep's training
+target, at the epoch each run kept: use it for sweeps trained on different `target:` blocks.
 
 ### Evaluate a fixed configuration (to report it)
 

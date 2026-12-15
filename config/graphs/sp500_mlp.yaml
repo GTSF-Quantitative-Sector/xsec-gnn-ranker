@@ -18,7 +18,7 @@ params:
   adv_long_bars: 63         # of config/universes/sp500.yaml. turnover = adv_long / mktcap
 features:
   min_history_bars: 252     # >= every window here; the built data allows at most 260
-  list:                     # the reference arm: price features only
+  list:                     # frozen (issue #29): the reference's price features + high and max
     - {name: momentum, bars: 5}
     - {name: momentum, bars: 21}
     - {name: momentum, bars: 63}
@@ -26,7 +26,12 @@ features:
     - {name: momentum, bars: 252, skip: 21}
     - {name: volatility, bars: 21}
     - {name: volatility, bars: 63}
-extra_model_features: []    # of log_mktcap, turnover, amihud, abn_volume, beta_spy, idio_vol
+    - {name: high_distance, bars: 252}
+    - {name: max_return, bars: 21}
+# Frozen (issue #29): size and liquidity, abnormal volume, market risk. 15 inputs in all.
+extra_model_features: [log_mktcap, turnover, amihud, abn_volume, beta_spy, idio_vol]
+# Training target (both models): the forward return unless set, e.g.
+# target: {neutralize: [volatility_63]}   # its rank net of volatility's, at each date
 
 # --- 3. MODEL, tuned in stage 1 ---
 model:
@@ -55,7 +60,7 @@ backtest:
   exit_rank: 50             # 2 x top_k, fixed in advance; never tuned
   cost_bps: [0, 3, 6]
 
-# --- 5. SWEEP (gnns sweep): the reference arm, one combination x 3 seeds ---
+# --- 5. SWEEP (gnns sweep): the frozen features, one combination x 3 seeds ---
 # Later arms and grids: docs/graphs/sp500_mlp.md, "Running the arms".
 sweep:
   seeds: [0, 1, 2]

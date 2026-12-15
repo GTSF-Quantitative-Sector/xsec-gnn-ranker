@@ -492,6 +492,12 @@ columns listed in `extra_model_features`, and only the edge columns listed in
 `model_edge_attrs`. Both lists default to empty, so analysis-only columns reach the model
 only when listed explicitly.
 
+The sample's `y` is the training target and `ret` the forward return. They are equal unless
+the graph file has a `target:` block, whose `neutralize` columns (snapshot columns, raw) are
+taken out of `y`: `y` is then the rank of the forward return among the labeled ranked nodes
+at `t`, minus its least-squares fit on those columns' ranks (`dataset.neutral_target`).
+Predictions carry both, as `fwd_return` and `target`.
+
 The Dataset scales each model column across the nodes of its owning type at `t`, with the
 shared `normalize` setting, except columns marked `feature_prescaled`, which pass through
 unchanged. A builder marks a column prescaled when cross-sectional scaling would destroy it:

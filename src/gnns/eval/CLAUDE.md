@@ -6,7 +6,9 @@ weights, costs, tearsheet). Backtest decisions and steps: GitHub issue #2.
 ## Decisions
 
 - Metrics (`metrics.py`) take a predictions table `(timestamp, ticker, score, fwd_return)`
-  and never see models or graphs. IC is Spearman per date. Snapshots are `horizon_bars`
+  (plus `target`, the training target) and never see models or graphs. `daily_ic(pred,
+  against="target")` scores against the training target: early stopping and permutation
+  importance use it; every reported test metric uses `fwd_return`. IC is Spearman per date. Snapshots are `horizon_bars`
   apart, so labels never overlap: the plain `ic_t` is valid and equity curves can
   compound one label per rebalance.
 - `ic_summary` reports `mean_ic`, `ic_t` (significance of the mean IC), `icir_annual`

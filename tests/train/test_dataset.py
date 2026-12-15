@@ -5,7 +5,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from gnns.train.dataset import build_dataset, normalize, to_data
+from gnns.train.dataset import build_dataset, neutral_target, normalize, target_spec, to_data
 from tests.data.test_snapshot import _snapshot  # AAPL, XOM (equity) + crude (commodity)
 
 COLS = ["mom_20", "vol_20", "px_level"]
@@ -65,6 +65,57 @@ def test_labels_and_mask_keep_every_node():
     assert d["y"].tolist() == pytest.approx([0.02, 0.0, 0.0])
     assert d["label_mask"].tolist() == [True, False, False]  # crude is never ranked
     assert d["edge_index"].shape == (2, 2)
+
+
+def test_neutral_target_is_uncorrelated_with_the_neutralizing_ranks():
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=(200, 2))
+    y = 0.8 * z[:, 0] + rng.normal(size=200)  # mostly explained by the first column
+    mask = np.ones(200, dtype=bool)
+    mask[:5] = False
+    out = neutral_target(y, mask, z)
+    assert np.isnan(out[:5]).all()
+    ranks = normalize(z[mask], np.zeros(195, dtype=np.int64), np.zeros(2, dtype=np.int64), "rank")
+    for j in range(2):
+        assert abs(np.corrcoef(out[mask], ranks[:, j])[0, 1]) < 1e-9
+    raw_rank = normalize(
+        y[mask, None], np.zeros(195, dtype=np.int64), np.zeros(1, dtype=np.int64), "rank"
+    )
+    assert np.corrcoef(raw_rank[:, 0], ranks[:, 0])[0, 1] > 0.4  # there was something to remove
+    # A column that is the same for every node explains nothing: the target is y's rank.
+    flat = neutral_target(y, mask, np.ones((200, 1)))
+    assert flat[mask] == pytest.approx(raw_rank[:, 0])
+
+
+def test_neutral_target_by_hand():
+    # Ranks of vol: -1, -0.5, 0, 0.5, 1; of y: 0.5, 1, 0, -1, -0.5; slope -0.8 (README example).
+    y = np.array([0.03, 0.05, 0.01, -0.02, 0.0])
+    vol = np.array([[1.0], [2.0], [3.0], [4.0], [5.0]])
+    out = neutral_target(y, np.ones(5, dtype=bool), vol)
+    assert out == pytest.approx([-0.3, 0.6, 0.0, -0.6, 0.3])
+
+
+def test_to_data_trains_on_the_neutral_target_and_keeps_the_return():
+    s = _snapshot()
+    labels = _labels(s, {"AAPL": 0.02, "XOM": -0.01})
+    raw = to_data(s, labels, COLS, [], "none")
+    assert raw["y"].tolist() == raw["ret"].tolist() == pytest.approx([0.02, -0.01, 0.0])
+    d = to_data(s, labels, COLS, [], "none", ["vol_20"])
+    assert d["ret"].tolist() == pytest.approx([0.02, -0.01, 0.0])
+    # Two ranked nodes: the volatility rank explains their order completely.
+    assert d["y"].tolist() == pytest.approx([0.0, 0.0, 0.0])
+    assert d["label_mask"].tolist() == raw["label_mask"].tolist()
+    with pytest.raises(ValueError, match="target.neutralize columns"):
+        to_data(s, labels, COLS, [], "none", ["vol_63"])
+
+
+def test_target_spec_reads_and_checks_the_graph_block():
+    assert target_spec({}) == []
+    assert target_spec({"target": {"neutralize": ["volatility_63"]}}) == ["volatility_63"]
+    with pytest.raises(ValueError, match="unknown keys"):
+        target_spec({"target": {"neutralise": ["volatility_63"]}})
+    with pytest.raises(ValueError, match="list of column names"):
+        target_spec({"target": {"neutralize": "volatility_63"}})
 
 
 def test_selects_only_listed_columns():
