@@ -66,19 +66,49 @@ class SAGERanker(Ranker):
 
 
 class MLPRanker(Ranker):
-    """Same depth and width, no edges: the matched no-graph baseline."""
+    """Per-node layers, no edges: the matched no-graph baseline, or a model of its own.
+
+    `hidden` is one width repeated `layers` times (default 2), or a list with one width per
+    hidden layer; `layers` may then be left out, and must equal the list's length if given.
+    """
 
     def __init__(
-        self, in_dim: int, edge_dim: int, hidden: int = 32, layers: int = 2, dropout: float = 0.1
+        self,
+        in_dim: int,
+        edge_dim: int,
+        hidden: int | list[int] = 32,
+        layers: int | None = None,
+        dropout: float = 0.1,
     ) -> None:
-        dims = [in_dim] + [hidden] * layers
-        super().__init__([nn.Linear(dims[i], hidden) for i in range(layers)], hidden, dropout)
+        if isinstance(hidden, int):
+            widths = [hidden] * (2 if layers is None else layers)
+        else:
+            widths = list(hidden)
+            if not widths or not all(isinstance(w, int) and w > 0 for w in widths):
+                raise ValueError(f"mlp hidden must list positive layer widths, got {hidden!r}")
+            if layers is not None and layers != len(widths):
+                raise ValueError(
+                    f"mlp hidden {widths} has {len(widths)} layers but layers is {layers}; "
+                    "leave layers out when hidden is a list"
+                )
+        dims = [in_dim, *widths]
+        layer_list = [nn.Linear(dims[i], dims[i + 1]) for i in range(len(widths))]
+        super().__init__(layer_list, dims[-1], dropout)
+
+
+class LinearRanker(Ranker):
+    """score = w . x + b: no hidden layers, no dropout, no edges. The matched baseline that
+    shows what another model's nonlinearity adds."""
+
+    def __init__(self, in_dim: int, edge_dim: int) -> None:
+        super().__init__([], in_dim, dropout=0.0)
 
 
 MODELS: dict[str, Callable[..., Ranker]] = {
     "gatv2": GATv2Ranker,
     "graphsage": SAGERanker,
     "mlp": MLPRanker,
+    "linear": LinearRanker,
 }
 
 

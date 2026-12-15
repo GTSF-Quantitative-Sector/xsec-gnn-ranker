@@ -66,3 +66,10 @@ def walk_forward(axis: pl.Series, cfg: dict, horizon_bars: int) -> list[Fold]:
             )
         )
     return folds
+
+
+def search_folds(axis: pl.Series, first: datetime, cfg: dict) -> list[Fold]:
+    """The run's folds that training and tuning may use: laid out from the first snapshot
+    (`first`) on the bar `axis`, without the held-out ones."""
+    folds = walk_forward(axis.filter(axis >= first), cfg["walk_forward"], cfg["horizon_bars"])
+    return [f for f in folds if not f.holdout]

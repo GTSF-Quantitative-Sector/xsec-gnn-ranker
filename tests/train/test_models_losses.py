@@ -59,7 +59,8 @@ def test_listmle_ignores_masked_nodes_and_keeps_snapshots_separate():
 def test_models_score_every_node_and_learn(name):
     torch.manual_seed(0)
     batch = Batch.from_data_list([_sample(), _sample()])
-    model = build_model({"name": name, "hidden": 8}, _sample())
+    spec = {"name": name} if name == "linear" else {"name": name, "hidden": 8}
+    model = build_model(spec, _sample())
     scores = model(batch)
     assert scores.shape == (8,)
     listmle(scores, batch["y"], batch["label_mask"], batch["batch"]).backward()
@@ -73,6 +74,53 @@ def test_mlp_ignores_edges():
     cut = d.clone()
     cut.edge_index = cut["edge_index"][:, :0]
     assert torch.equal(model(d), model(cut))
+
+
+def _widths(spec: dict) -> list[int]:
+    model = build_model({"name": "mlp", **spec}, _sample())
+    return [layer.out_features for layer in model.layers]  # type: ignore[misc]
+
+
+def test_mlp_hidden_is_one_repeated_width_or_one_width_per_layer():
+    assert _widths({}) == [32, 32]
+    assert _widths({"hidden": 8}) == [8, 8]
+    assert _widths({"hidden": 8, "layers": 3}) == [8, 8, 8]
+    assert _widths({"hidden": [8, 16, 4]}) == [8, 16, 4]
+    assert _widths({"hidden": [8, 16, 4], "layers": 3}) == [8, 16, 4]
+    assert build_model({"name": "mlp", "hidden": [8, 4]}, _sample()).head.in_features == 4
+
+
+def test_mlp_int_and_equivalent_list_are_the_same_model():
+    models = []
+    for spec in ({"hidden": 8, "layers": 2}, {"hidden": [8, 8]}):
+        torch.manual_seed(0)
+        models.append(build_model({"name": "mlp", "dropout": 0.0, **spec}, _sample()))
+    d = _sample()
+    assert torch.equal(models[0](d), models[1](d))
+
+
+@pytest.mark.parametrize(
+    ("spec", "match"),
+    [
+        ({"hidden": [8, 4], "layers": 3}, "has 2 layers but layers is 3"),
+        ({"hidden": []}, "positive layer widths"),
+        ({"hidden": [8, 0]}, "positive layer widths"),
+    ],
+)
+def test_mlp_bad_hidden_lists_raise(spec, match):
+    with pytest.raises(ValueError, match=match):
+        build_model({"name": "mlp", **spec}, _sample())
+
+
+def test_linear_is_a_weighted_sum_of_the_inputs():
+    d = _sample()
+    model = build_model({"name": "linear"}, d)
+    assert sum(p.numel() for p in model.parameters()) == 3 + 1
+    expected = d["x"] @ model.head.weight[0] + model.head.bias
+    assert torch.allclose(model(d), expected)
+    for arg in ("hidden", "layers", "dropout"):
+        with pytest.raises(TypeError, match=arg):
+            build_model({"name": "linear", arg: 1}, d)
 
 
 def test_unknown_model_raises():

@@ -53,6 +53,19 @@ def test_dates_without_a_complete_label_window_give_no_rows():
     assert predict(FirstFeature(), [trailing], "cpu").is_empty()
 
 
+def test_target_column_is_the_training_target_and_fwd_return_the_return():
+    s = _sample([0.1, None, 0.3], [True, True, True], labeled=True)
+    first = predict(FirstFeature(), [s], "cpu")["target"].to_list()
+    assert first[::2] == pytest.approx([0.1, 0.3]) and first[1] is None  # no ret: target = y
+    s.ret = torch.tensor([0.1, 0.0, 0.3])
+    s.y = torch.tensor([-0.5, 0.0, 0.5])
+    out = predict(FirstFeature(), [s], "cpu")
+    assert out["fwd_return"].to_list()[::2] == pytest.approx([0.1, 0.3])
+    assert out["target"].to_list()[::2] == pytest.approx([-0.5, 0.5])
+    assert out["target"].to_list()[1] is None
+    assert daily_ic(out, against="target")["ic"].item() == 1.0
+
+
 def test_metrics_ignore_the_null_returns():
     s = _sample([0.1, None, 0.3], [True, True, True], labeled=True)
     out = predict(FirstFeature(), [s], "cpu")

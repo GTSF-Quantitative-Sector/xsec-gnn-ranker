@@ -43,7 +43,16 @@ loop. This layer reads machine settings.
   `model_grid` combination needs (`required_history`, never below the file value), so all
   are scored on the same folds and node sets. `required_history` reads a builder's
   `lookbacks()` by constructing it on empty inputs, so builders must not touch data in
-  `__init__` (both current builders only store and validate params).
+  `__init__` (the current builders only store and validate params).
+- `results.csv` has `epochs` (trained) and `kept_epoch` (`run.kept_epochs`): many folds
+  keeping an epoch near `max_epochs` means under-trained, one of the first few means early
+  overfitting. Combination names show scalars and lists of numbers; other lists show as `#2`.
+- `walk_forward.search_folds` is the one place that drops the held-out folds; training and
+  `gnns evaluate` both use it.
+- Models: `mlp` takes an int `hidden` with `layers`, or a list of widths; `linear` has no
+  arguments, so a grid key it doesn't take fails before training. The optimizer is AdamW;
+  with the default `weight_decay: 0` it is exactly Adam (tested). Decay applies to every
+  weight, biases included.
 - Only the main process writes MLflow; jobs run one after another (parallelism: #17).
 
 ## Dataset decisions
@@ -64,8 +73,13 @@ loop. This layer reads machine settings.
 - Model node columns = the construction's `features.list` columns plus builder-added
   columns listed in its graph file's `extra_model_features` (default `[]`); edge columns
   only those in `model_edge_attrs` (default `[]`).
-- `y` is the raw forward return (`gnns.data.labels`); losses that need ranks rank inside
-  the loss.
+- `y` is the training target and `ret` the raw forward return (`gnns.data.labels`); losses
+  that need ranks rank inside the loss. Without a graph `target:` block `y` = `ret`. With
+  `target: {neutralize: [cols]}`, `y` is the forward return's rank at `t` net of a
+  least-squares fit on those snapshot columns' ranks (`neutral_target`), over the labeled
+  ranked nodes. It uses only that date's labels, like the raw label. Histories log
+  `val_ic` (against `y`, picks the epoch) and `val_ic_return`; `results.csv` has both at
+  the kept epoch.
 - Nodes without a label stay in the graph (they still pass messages) and are excluded
   from the loss and IC via `label_mask`: whether a label exists depends on bars after `t`.
 - Normalizes those features cross-sectionally at each `t`, per node type, using one

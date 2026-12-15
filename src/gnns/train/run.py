@@ -31,7 +31,7 @@ from gnns.train.dataset import build_dataset, model_columns
 from gnns.train.losses import LOSSES, no_info_loss
 from gnns.train.models import build_model
 from gnns.train.trainer import predict, train_fold
-from gnns.train.walk_forward import Fold, walk_forward
+from gnns.train.walk_forward import Fold, search_folds
 
 log = logging.getLogger(__name__)
 ROLES = ("model", "baseline")  # keys in the graph file
@@ -85,11 +85,7 @@ def build(cfg: dict) -> Built:
     delistings = load_delistings(ROOT / cfg["data_root"], cfg["graph"]["universe"])
     labels = forward_returns(prices, h, delistings)
     axis = prices["timestamp"].unique().sort()
-    folds = [
-        f
-        for f in walk_forward(axis.filter(axis >= snaps[0].timestamp), cfg["walk_forward"], h)
-        if not f.holdout
-    ]
+    folds = search_folds(axis, snaps[0].timestamp, cfg)
     data = [
         {
             p: build_dataset(snaps, labels, getattr(f, f"{p}_start"), getattr(f, f"{p}_end"), cfg)
@@ -156,8 +152,13 @@ def summarize(results: dict[str, Trained], cfg: dict, test: bool = True) -> dict
     per_year = metrics.bars_per_year(cfg["data"]["bar"]) / cfg["horizon_bars"]  # rebalances
     out = {}
     for label, r in results.items():
-        fold_val = fold_val_ic(r.histories)
-        s: dict = {"val_ic": sum(fold_val) / len(fold_val), "fold_val_ic": fold_val}
+        fold_val, fold_ret = fold_val_ic(r.histories), fold_val_ic_return(r.histories)
+        s: dict = {
+            "val_ic": sum(fold_val) / len(fold_val),
+            "fold_val_ic": fold_val,
+            "val_ic_return": sum(fold_ret) / len(fold_ret),
+            "fold_val_ic_return": fold_ret,
+        }
         if test:
             s |= _test_summary(r.predictions, per_year)
         if r.importances is not None:
@@ -207,16 +208,30 @@ def fold_val_ic(histories: list[list[dict]]) -> list[float]:
     ]
 
 
+def fold_val_ic_return(histories: list[list[dict]]) -> list[float]:
+    """Each fold's validation IC against the forward return at the kept epoch. Equals
+    `fold_val_ic` unless the graph has a `target:` block; compares runs trained on
+    different targets."""
+    out = []
+    for h, kept in zip(histories, kept_epochs(histories), strict=True):
+        e = next((e for e in h if e["epoch"] == kept), None)
+        out.append(math.nan if e is None else e.get("val_ic_return", e["val_ic"]))
+    return out
+
+
+def kept_epochs(histories: list[list[dict]]) -> list[int | None]:
+    """Each fold's kept epoch: the first with its best validation IC (`fold_val_ic`). Near
+    `max_epochs` in many folds = under-trained; in the first few = early overfitting."""
+    out = []
+    for h, best in zip(histories, fold_val_ic(histories), strict=True):
+        out.append(next((e["epoch"] for e in h if e["val_ic"] == best), None))
+    return out
+
+
 def _test_summary(pred: pl.DataFrame, periods_per_year: float) -> dict:
     """Test IC summary plus mean test IC per fold."""
-    ic = metrics.daily_ic(pred)
-    by_fold = (
-        ic.join(pred.select("timestamp", "fold").unique(), on="timestamp")
-        .group_by("fold")
-        .agg(pl.col("ic").mean())
-        .sort("fold")
-    )
-    return metrics.ic_summary(ic, periods_per_year) | {"fold_ic": by_fold["ic"].to_list()}
+    summary = metrics.ic_summary(metrics.daily_ic(pred), periods_per_year)
+    return summary | {"fold_ic": metrics.fold_ic(pred)["mean_ic"].to_list()}
 
 
 def _mean_importance(folds: list[dict[str, float]]) -> dict[str, float]:

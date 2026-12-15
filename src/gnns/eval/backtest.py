@@ -7,6 +7,7 @@ needed.
 """
 
 import math
+from statistics import NormalDist
 
 import numpy as np
 import polars as pl
@@ -16,23 +17,51 @@ from gnns.eval.metrics import TRADING_DAYS
 KEY = ["timestamp", "ticker"]
 
 
-def target_weights(pred: pl.DataFrame, top_k: int, weighting: str) -> pl.DataFrame:
+def target_weights(
+    pred: pl.DataFrame, top_k: int, weighting: str, exit_rank: int | None = None
+) -> pl.DataFrame:
     """(timestamp, ticker, weight): equal weight in the `top_k` highest scores per date,
-    or in every scored name when fewer exist."""
+    or in every scored name when fewer exist.
+
+    With `exit_rank` (a hold buffer), a name held at the previous rebalance is kept while it
+    ranks `exit_rank` or better, and only the free slots are filled from the top of the
+    ranking. A held name that is no longer scored (it left the universe) is sold.
+    """
     if weighting != "equal":
         raise ValueError(f"backtest.weighting {weighting!r}: only 'equal' is implemented")
     rank = pl.col("score").rank("ordinal", descending=True).over("timestamp")
-    return (
-        pred.filter(rank <= top_k)
-        .with_columns(weight=1.0 / pl.len().over("timestamp"))
-        .select(*KEY, "weight")
-    )
+    if exit_rank is None:
+        picked = pred.filter(rank <= top_k)
+    else:
+        if not isinstance(exit_rank, int) or exit_rank < top_k:
+            raise ValueError(
+                f"backtest.exit_rank must be an integer >= top_k ({top_k}), got {exit_rank!r}"
+            )
+        picked = _buffered(pred.with_columns(rank=rank), top_k, exit_rank)
+    return picked.with_columns(weight=1.0 / pl.len().over("timestamp")).select(*KEY, "weight")
 
 
-def simulate(pred: pl.DataFrame, top_k: int, weighting: str) -> pl.DataFrame:
+def _buffered(ranked: pl.DataFrame, top_k: int, exit_rank: int) -> pl.DataFrame:
+    """(timestamp, ticker) held at each rebalance under the hold buffer."""
+    near = ranked.filter(pl.col("rank") <= exit_rank).sort("timestamp", "rank")
+    held: list[str] = []
+    rows = []
+    for (t,), day in near.group_by("timestamp", maintain_order=True):
+        names = day["ticker"].to_list()  # best first
+        kept = set(held) & set(names)
+        new = [n for n in names if n not in kept][: top_k - len(kept)]
+        held = [n for n in names if n in kept or n in new]
+        rows += [(t, n) for n in held]
+    return pl.DataFrame(rows, schema={c: ranked.schema[c] for c in KEY}, orient="row")
+
+
+def simulate(
+    pred: pl.DataFrame, top_k: int, weighting: str, exit_rank: int | None = None
+) -> pl.DataFrame:
     """(timestamp, gross, traded) per rebalance: the gross return until the next one, and
-    the traded value sum |target - drifted| at it (the first rebalance buys from cash: 1.0)."""
-    held = target_weights(pred, top_k, weighting).join(
+    the traded value sum |target - drifted| at it (the first rebalance buys from cash: 1.0).
+    `exit_rank`: the hold buffer (`target_weights`)."""
+    held = target_weights(pred, top_k, weighting, exit_rank).join(
         pred.select(*KEY, "fwd_return"), on=KEY, how="left"
     )
     _check_held(held)
@@ -85,9 +114,10 @@ def drawdown(r: np.ndarray) -> np.ndarray:
 
 
 def summarize(rebalances: pl.DataFrame, cost_bps: list[float], per_year: float) -> dict[str, float]:
-    """Metrics for one model. `rebalances` is `simulate` joined with each rebalance's
+    """Metrics for one portfolio. `rebalances` is `simulate` joined with each rebalance's
     `benchmark` and `risk_free` returns; `per_year` is rebalances per year. Cost-dependent
-    keys end in `_<bps>bps`."""
+    keys end in `_<bps>bps`. With a `universe` column (the equal-weight return of every
+    scored name, before costs), each level adds the comparison against it."""
     traded = float(rebalances["traded"].to_numpy().mean())
     bench, rf = rebalances["benchmark"].to_numpy(), rebalances["risk_free"].to_numpy()
     active = float((rebalances["gross"].to_numpy() - bench).mean())
@@ -100,6 +130,13 @@ def summarize(rebalances: pl.DataFrame, cost_bps: list[float], per_year: float) 
     for bps in cost_bps:
         r = rebalances.select(net(bps)).to_series().to_numpy()
         level = _level(r, bench, rf, per_year) | {"cost_drag": bps * 1e-4 * traded * per_year}
+        if "universe" in rebalances.columns:
+            active = r - rebalances["universe"].to_numpy()
+            level |= {
+                "excess_return_vs_universe": float(active.mean() * per_year),
+                "ir_vs_universe": _ratio(active, per_year),
+                "ir_t_vs_universe": _ratio(active, len(active)),
+            }
         out |= {f"{k}_{bps:g}bps": v for k, v in level.items()}
     return out
 
@@ -117,13 +154,18 @@ def _level(r: np.ndarray, bench: np.ndarray, rf: np.ndarray, per_year: float) ->
         "excess_return": float(active.mean() * per_year),
         "tracking_error": float(active.std(ddof=1) * math.sqrt(per_year)),
         "ir": _ratio(active, per_year),
+        # IR x sqrt(years): significance of the mean excess return, and the one-sided
+        # p-value of "no better than the benchmark" (normal; hundreds of rebalances)
+        "ir_t": (t := _ratio(active, len(active))),
+        "ir_p_one_sided": math.nan if math.isnan(t) else NormalDist().cdf(-t),
         "win_rate": float((excess > 0).mean()),
         "win_rate_vs_benchmark": float((active > 0).mean()),
     }
 
 
 def _ratio(x: np.ndarray, per_year: float) -> float:
-    """Annualized mean / std: Sharpe for excess over cash, IR for excess over benchmark."""
+    """Annualized mean / std: Sharpe for excess over cash, IR for excess over benchmark.
+    With the number of rebalances in place of `per_year`, the mean's t-stat."""
     sd = x.std(ddof=1) if len(x) > 1 else 0.0
     return float(x.mean() / sd * math.sqrt(per_year)) if sd > 0 else math.nan
 

@@ -103,7 +103,8 @@ of the graph's universe from the same build, which must be in `data.universes`),
 validates and returns the dataset unwritten, and the build writes it as
 `<path>/<source name>.parquet` together with the universes. Its manifest adds `bar`, `start` and `end` to the source's own fields.
 Columns and fields per source are in that construction's doc (`docs/graphs/<name>.md`,
-"Datasets needed").
+"Datasets needed"). A source without a `kind` is a dataset something else builds, e.g. the
+universe table or the benchmarks read by `features_only`.
 
 A dataset is rebuilt in full, never appended to: new splits/dividends rescale history.
 Writes are atomic (write temp, then rename), and nothing is written if validation fails.
@@ -476,7 +477,8 @@ of it — `gnns.data.labels.forward_returns` supplies them to training and eval.
   stable across snapshots; track nodes across time by `node_id`.
 - **Column blocks:** `x[i, j] == 0` wherever `feature_owner[j] != node_type[i]`.
 - `x`, `edge_weight`, `edge_attr` are finite; `edge_weight >= 0`.
-- `edge_index` values are in `[0, N)`; no self-loops (models add their own).
+- `edge_index` values are in `[0, N)`; no self-loops (models add their own). A construction
+  without edges has `E = 0` on every snapshot (e.g. `features_only`).
 - Undirected relations are stored in both directions with equal weight and attributes.
 - A snapshot round-trips through a file losslessly. Files saved before `feature_prescaled`
   existed load with it all `False`.
@@ -489,6 +491,12 @@ construction's `features` (its graph file's `features.list`) plus any builder-ad
 columns listed in `extra_model_features`, and only the edge columns listed in
 `model_edge_attrs`. Both lists default to empty, so analysis-only columns reach the model
 only when listed explicitly.
+
+The sample's `y` is the training target and `ret` the forward return. They are equal unless
+the graph file has a `target:` block, whose `neutralize` columns (snapshot columns, raw) are
+taken out of `y`: `y` is then the rank of the forward return among the labeled ranked nodes
+at `t`, minus its least-squares fit on those columns' ranks (`dataset.neutral_target`).
+Predictions carry both, as `fwd_return` and `target`.
 
 The Dataset scales each model column across the nodes of its owning type at `t`, with the
 shared `normalize` setting, except columns marked `feature_prescaled`, which pass through

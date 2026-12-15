@@ -315,6 +315,7 @@ Available constructions:
 | `graph:` | What it is | Doc |
 | :-- | :-- | :-- |
 | `sector_etf_corr` | 11 sector ETFs, edges = rolling return correlation; exercises the pipeline | [docs/graphs/sector_etf_corr.md](docs/graphs/sector_etf_corr.md) |
+| `sp500_mlp` | S&P 500 stocks with no edges: an MLP on price, size, liquidity and risk features against a linear ranker, as a stand-alone top-25 strategy | [docs/graphs/sp500_mlp.md](docs/graphs/sp500_mlp.md) |
 | `macro_sensitivity` | sector ETFs + 5 macro nodes (rates, credit, VIX, oil, gold), edges = rolling ridge betas; its macro dataset is built by `gnns build-data` while selected | [docs/graphs/macro_sensitivity.md](docs/graphs/macro_sensitivity.md) |
 
 1. The team default construction is `graph: <name>` in `config/config.yaml`. To try another
@@ -333,12 +334,20 @@ Available constructions:
            - {name: momentum, bars: 60}
            - {name: volatility, bars: 20}
 
+   Price features (windows in bars): `momentum` (optional `skip`: `{name: momentum, bars:
+   252, skip: 21}` is 12-month momentum without the last month), `volatility`,
+   `high_distance` (close against the window's highest close), `max_return` (the window's
+   largest 1-bar return), and the technical indicators `bollinger_position`,
+   `bollinger_width`, `vwap_distance`, `chaikin_flow` (each with `bars`), `macd_histogram`
+   (`{fast: 12, slow: 26, signal: 9}`) and `ma_ratio` (`{fast: 20, slow: 50}`).
+
 2. Settings shared by every construction stay in `config/config.yaml`, e.g.
    `horizon_bars: 5`: each label is the return over the next 5 bars, and there is one
    snapshot (and one rebalance) every 5 bars, ≈ weekly on daily data.
 
 3. Run `gnns build-graphs`. It builds every snapshot in memory and prints a summary
-   (count, date range, node and edge counts); nothing is written to disk.
+   (count, date range, node and edge counts, and the walk-forward folds with the held-out
+   ones marked); nothing is written to disk.
 
 `min_history_bars` must cover the builder's price window (e.g. `window_bars`); the command
 stops with an error otherwise. A builder can also reject settings it can't work with; that
@@ -352,12 +361,20 @@ If every date is dropped it stops with an error.
 
 Needs the construction's universe and the `benchmarks` universe built (`gnns build-data`).
 
-1. In the construction's graph file, set the `model` (`gatv2`, `graphsage` or `mlp`) and
-   its matched no-graph `baseline` (normally `mlp`), plus `extra_model_features` and
-   `model_edge_attrs` if a builder adds columns the model should see.
-2. Shared settings in `config/config.yaml`: `train` (loss, learning rate, batch size,
-   epochs, early-stopping patience, seed), `eval` (quantiles, permutation repeats,
-   rolling-IC window), `backtest` (see "Backtest") and `normalize`. `train` holds the
+1. In the construction's graph file, set the `model` (`gatv2`, `graphsage`, `mlp` or
+   `linear`) and its matched no-graph `baseline` (normally `mlp`; `linear` when the model is
+   itself an `mlp`), plus `extra_model_features` and `model_edge_attrs` if a builder adds
+   columns the model should see. An `mlp`'s `hidden` is one width repeated `layers` times, or
+   a list with one width per hidden layer (`hidden: [16, 8]`, without `layers`). `linear`
+   takes no arguments. Both models train on the forward return, or, with a `target:` block,
+   on its rank net of some snapshot columns at each date (`target: {neutralize:
+   [volatility_63]}`: what volatility doesn't explain). Early stopping uses that target;
+   test metrics and backtests always use the forward return.
+2. Shared settings in `config/config.yaml`: `train` (loss, learning rate, weight decay,
+   batch size, epochs, early-stopping patience, seed), `eval` (quantiles, permutation
+   repeats, rolling-IC window, `gnns evaluate`'s `factors` and `split_year`), `backtest` (see
+   "Backtest") and `normalize`. A graph file may hold its own `eval:` and `backtest:` blocks,
+   whose keys replace these one by one (also over `config/machine.yaml`). `train` holds the
    defaults for both models; either model can override any of them except `seed` under
    its own `train:` in the graph file:
 
@@ -428,7 +445,8 @@ settings are tuned and which stay fixed, and why: [docs/RESEARCH_PROTOCOL.md](do
      training histories and permutation importance for both. `gnns sweep` backtests and
      charts each one, like a `gnns train` run;
    - on the parent: the resolved config and git SHA, dataset manifests, `sweep.yaml`,
-     `results.csv` (one row per stage x combination x seed x fold), `summary.yaml`
+     `results.csv` (one row per stage x combination x seed x fold, with the validation IC,
+     the epochs trained and the epoch kept), `summary.yaml`
      (each winner, its spread over seeds, how many folds it won, and the GNN-vs-baseline
      lift per fold and seed) and `frozen.yaml`.
 4. Freeze the result: `gnns sweep` prints `frozen.yaml` (the winners' values plus the
@@ -439,6 +457,44 @@ settings are tuned and which stay fixed, and why: [docs/RESEARCH_PROTOCOL.md](do
 If a job fails, the sweep stops and the parent run is marked failed; finished child runs
 stay. There is no resume: rerunning starts over.
 
+### Compare sweeps (to choose settings)
+
+    gnns compare <reference> [<sweep> ...] [--csv table.csv] [--on return]
+
+Takes the parent run ids of finished sweeps and compares every combination, per stage, with
+the first sweep's winner: validation IC averaged over seeds within each fold, then the
+difference over folds with its standard error, 95% confidence interval (Student t) and the
+folds won, plus the spread over seeds and the median and largest kept epoch. With one sweep
+it compares the sweep's combinations with its own winner. It prints what else differs between
+the sweeps' settings, and stops if they ran on different dataset builds, folds or seeds. It
+reads validation results only. `--csv` also saves each fold's validation IC. `--on return`
+compares the validation IC against the forward return instead of each sweep's training
+target, at the epoch each run kept: use it for sweeps trained on different `target:` blocks.
+
+### Evaluate a fixed configuration (to report it)
+
+    gnns evaluate <run_id>
+
+Takes a sweep's parent run id (it uses the final runs, one per seed) or one `gnns train` run,
+and reports on the search folds' test periods, from the saved predictions. One row per
+ranking:
+
+- the model and the baseline, with the seeds' ranks averaged into one score per stock and
+  date (the main rows), and each seed on its own;
+- the single-feature rankings in `eval.factors` (snapshot column: sign), on the same stocks
+  and dates.
+
+Per ranking: test IC with its t-stat and per-date spread, on every test date and on the
+`unseen_` ones (dates in no fold's validation period, which never helped choose a setting),
+before and from `eval.split_year`; `quantile_corr`, the rank correlation between score
+quantile and mean return (1 = returns rise at every step to the top quantile); and
+`spread_mean` / `spread_t`, the top 10% of names minus the bottom 10% per date. Then the
+backtest of every ranking, and the model minus the baseline paired by fold with its 95%
+confidence interval. Attached to the run under `evaluation/`: `scores.csv`, `portfolios.csv`,
+`by_year.csv`, `by_fold.csv`, `lift.yaml`, the averaged predictions, the quantile chart and
+the averaged models' backtest. It rebuilds the snapshots for the factor columns, so it stops
+if the data was rebuilt since the run.
+
 ### Backtest
 
 Needs the `benchmarks` universe built with the `backtest.benchmark` and
@@ -448,15 +504,20 @@ Needs the `benchmarks` universe built with the `backtest.benchmark` and
 
        backtest:
          top_k: 3              # names held at each rebalance, equal weight
+         exit_rank: null       # hold buffer (below); null = none
          weighting: equal
          cost_bps: [0, 3, 6]   # per side, on traded value; every level is reported
          benchmark: SPY
          risk_free: BIL
 
+   A graph file's own `backtest:` block replaces these key by key, e.g. `backtest: {top_k:
+   25, exit_rank: 50}`.
+
 2. `gnns train` backtests every run it logs (and skips with a message if the benchmarks
    are not built). To backtest a run again, e.g. after changing `backtest:`, run
    `gnns backtest <run_id>`: it uses the run's saved predictions, horizon and bar with the
-   current `backtest:` settings, and replaces the run's backtest metrics, `backtest.*`
+   current `backtest:` settings (including the selected graph file's, so select the run's
+   own construction first), and replaces the run's backtest metrics, `backtest.*`
    tags and `backtest/` artifacts (including `manifest_benchmarks.json`, the benchmarks
    dataset it used).
 
@@ -469,16 +530,26 @@ validation / test periods (and the search and held-out periods).
 At each rebalance the portfolio holds the `top_k`
 highest scores at equal weight, entering at the next bar's open like the labels, and
 trades back to those weights (turnover = sum of |target - drifted weight|; the first
-rebalance buys from cash), paying `cost_bps` per side on the traded value. Metrics per
+rebalance buys from cash), paying `cost_bps` per side on the traded value.
+
+With `exit_rank` (an integer >= `top_k`), a second portfolio trades the same predictions with
+a **hold buffer**: a held name is kept while it ranks `exit_rank` or better, and only the
+freed slots are filled from the top. Both portfolios are reported. The buffered one's metrics
+and files carry `_buffered` after the model name (`mlp_buffered_ir_3bps`,
+`rebalances_mlp_buffered.parquet`, `3_per_year_buffered.png`); the plain ones don't change.
+
+Metrics per
 model and cost level (suffix `_<bps>bps`): `ann_return`, `ann_vol`, `sharpe` (over the
 risk-free return), `max_drawdown`, `max_dd_days` (longest time below a previous peak, in
-trading days), `excess_return`, `tracking_error`, `ir` (vs the benchmark), `win_rate`,
-`win_rate_vs_benchmark`, `cost_drag`; per model: `turnover` (one-way, per rebalance),
+trading days), `excess_return`, `tracking_error`, `ir` (vs the benchmark), `ir_t` (its t-stat)
+and `ir_p_one_sided` (the p-value of "no better than the benchmark"), `win_rate`,
+`win_rate_vs_benchmark`, `cost_drag`, and `excess_return_vs_universe`, `ir_vs_universe`,
+`ir_t_vs_universe` (vs every scored name at equal weight, before costs); per model: `turnover` (one-way, per rebalance),
 `turnover_annual`, `break_even_bps` (the cost at which the portfolio stops beating the
 benchmark). Artifacts in `backtest/`: equity, drawdown and per-year charts (each year's
 tick shows its rebalance count n, so partial years stand out), a per-rebalance table per
 model (`rebalances_<model>.parquet`) and `backtest.yaml`. A held name without a
 forward return stops the backtest with an error.
 
-If you shrink `cost_bps`, metrics for levels you removed stay on the run from the earlier
-backtest; the `backtest.cost_bps` tag lists the current levels.
+If you shrink `cost_bps` or remove `exit_rank`, the metrics that go with them stay on the run
+from the earlier backtest; the `backtest.*` tags show the current settings.

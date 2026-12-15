@@ -31,13 +31,14 @@ validation IC over seeds. Tuned values are then frozen in the graph file (below)
 | graph file §2 | `features.min_history_bars` | derived (`>=` longest window) | set by the sweep | fixed at stage-1 winner |
 | graph file §1 | `builder`, `universe`, `sources` | defines the construction | fixed | fixed |
 | graph file §3–4 | `model.name`, `baseline.name` | architecture | fixed (separate sweeps) | fixed |
+| graph file | `target.*` | training target, both models | fixed (separate sweeps, `gnns compare --on return`) | fixed |
 | config.yaml | `horizon_bars` | defines the strategy | fixed (horizon experiment below) | fixed |
 | config.yaml | `walk_forward.*` (window, train/val/test bars) | experiment design | fixed (sensitivity checks only) | fixed |
 | config.yaml | `walk_forward.holdout_start` | grading line | fixed (may move later, never earlier) | fixed |
 | config.yaml | `data.*`, `normalize` | shared by every construction | fixed | fixed |
 | config.yaml | `train.*` | training defaults; overridden per model | fixed | fixed |
 | config.yaml | `train.seed` | noise, not a setting | `sweep.seeds`, averaged | same seeds |
-| config.yaml | `eval.*`, `backtest.*` | evaluation only | fixed | fixed |
+| config.yaml, or the graph file's own `eval:` / `backtest:` | `eval.*`, `backtest.*` | evaluation only | fixed | fixed |
 | derived | purge gap | `horizon_bars + 1` | fixed | fixed |
 
 The graph file's sections: §1 construction, §2 shared data side, §3 GNN, §4 baseline,
@@ -108,6 +109,16 @@ most folds and neighboring values. Check how often the best combination changes 
 search folds: frequent changes mean differences are mostly noise, so pick a robust one.
 `gnns sweep` logs, per stage, how many folds its winner won (`summary.yaml`) and every
 combination's validation IC per fold and seed (`results.csv`) to check neighbors.
+
+Compare combinations or sweeps with `gnns compare`: seeds averaged within each fold (they
+share its data), then the fold differences with a 95% confidence interval. It shows
+validation results only, so choosing never involves the test periods; `gnns evaluate` reports
+those once a configuration is fixed.
+
+Each fold's validation period lies inside the previous fold's test period, and the settings
+are chosen once for all folds, so some search-fold test dates also helped choose them.
+`gnns evaluate` therefore reports the IC on the remaining test dates (`unseen_*`) beside the
+full one. Only the held-out period is free of this.
 
 ## Final held-out period
 

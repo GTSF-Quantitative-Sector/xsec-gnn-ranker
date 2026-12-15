@@ -6,7 +6,9 @@ weights, costs, tearsheet). Backtest decisions and steps: GitHub issue #2.
 ## Decisions
 
 - Metrics (`metrics.py`) take a predictions table `(timestamp, ticker, score, fwd_return)`
-  and never see models or graphs. IC is Spearman per date. Snapshots are `horizon_bars`
+  (plus `target`, the training target) and never see models or graphs. `daily_ic(pred,
+  against="target")` scores against the training target: early stopping and permutation
+  importance use it; every reported test metric uses `fwd_return`. IC is Spearman per date. Snapshots are `horizon_bars`
   apart, so labels never overlap: the plain `ic_t` is valid and equity curves can
   compound one label per rebalance.
 - `ic_summary` reports `mean_ic`, `ic_t` (significance of the mean IC), `icir_annual`
@@ -31,12 +33,24 @@ weights, costs, tearsheet). Backtest decisions and steps: GitHub issue #2.
   command produced (`gnns train`: its run; `gnns sweep`: its final runs only, so
   test-period backtests never drive selection). `gnns report <id>` / `gnns backtest <id>`
   rerun one.
+- Choosing and reporting are separate commands (README, "Compare sweeps", "Evaluate a fixed
+  configuration"). `compare.py` reads sweeps' validation results only. `evaluate.py` reports
+  the test periods of a fixed configuration: seeds averaged by rank (`metrics.seed_average`),
+  single-feature rankings (`eval.factors`) and the test dates no fold validated on
+  (`metrics.outside`), all through the same `tables`. Both refuse runs on different dataset
+  builds (manifest sha256).
+- These report numbers, never verdicts: an experiment's pass thresholds live in its issue,
+  fixed before its results.
+- `metrics.quantile_summary`'s spread always takes the top and bottom 10% of names (2 of 20
+  quantiles, 1 of 10 or 11), so it means the same at any `eval.quantiles`.
+- `metrics.paired_folds` is the one paired test: one value per fold, seeds averaged first.
 - `report.py` downloads the run's artifacts, calls `make_charts`, and logs the PNGs to
   the same run, using the run's own saved config so charts match its training settings.
 - Permutation importance (`importance.py`) is computed inside `gnns train` and on
   `gnns sweep`'s final runs, per fold on validation dates, while the trained model is in
   memory (weights are not saved).
-  Scrambles stay within each date and node type; "edges" rewires who links to whom.
+  Scrambles stay within each date and node type; "edges" rewires who links to whom, and is
+  left out for a construction without edges.
   Logged as `<model>_imp_<input>` and `importance.json`. Validation dates also chose the
   kept epoch, so like `val_ic` it is somewhat optimistic; it shows reliance, while the
   ablation (issue #10) decides what to keep.
@@ -58,6 +72,15 @@ weights, costs, tearsheet). Backtest decisions and steps: GitHub issue #2.
   rebalance buys from cash). Linear costs at every level in `cost_bps` (0 = gross);
   metrics keyed `<model>_<metric>_<bps>bps`. Gross return equals `metrics.top_k_returns`
   (tested), which is kept for that reconciliation.
+- Hold buffer (`exit_rank`): the same predictions give a second portfolio, labelled
+  `<model>_buffered` in metric names, tables and charts; the plain one is unchanged.
+  `portfolios` returns both. A held name that is no longer scored is sold. It never takes
+  part in selection.
+- `ir_t` = IR x sqrt(years) and `ir_p_one_sided` use a normal approximation (hundreds of
+  rebalances). The `_vs_universe` metrics compare net returns with the equal-weight mean of
+  every scored name before costs: stock picking apart from the benchmark's cap weighting.
+- A graph file's `backtest:` and `eval:` blocks override config.yaml's key by key
+  (`config.load_config`); the resolved values are what a run logs.
 - Benchmark (SPY) and risk-free (BIL, a T-bill ETF in `benchmarks`) returns come from
   `labels.forward_returns` over the run's horizon, so they cover the same open-to-open
   windows as the portfolio. They are read with `store.open`, and its manifest is logged
@@ -79,8 +102,8 @@ weights, costs, tearsheet). Backtest decisions and steps: GitHub issue #2.
 - A richer interactive results viewer could be a separate project or extension later.
 - Delisted names have no label, so they can never be selected: look-ahead in the
   backtest and IC on a real universe. Fix is upstream (issue #3).
-- Shrinking `cost_bps` leaves the removed levels' metrics on a rerun run (MLflow cannot
-  delete metrics); the `backtest.cost_bps` tag is the current list.
-- Later options: rank hold buffer, rank-, volatility- or size-based weights (need a
+- Shrinking `cost_bps` or removing `exit_rank` leaves the old metrics on a rerun run (MLflow
+  cannot delete metrics); the `backtest.*` tags are the current settings.
+- Later options: rank-, volatility- or size-based weights (need a
   point-in-time input besides predictions), liquidity-aware costs, a yield-based
   risk-free series instead of BIL.

@@ -32,7 +32,7 @@ from mlflow.entities import Param
 from torch_geometric.data import Data
 
 from gnns.config import git_sha
-from gnns.data.features import FEATURES
+from gnns.data.features import FEATURES, longest_window
 from gnns.graphs.build import BUILDERS
 from gnns.train import run
 from gnns.train.dataset import model_columns
@@ -191,17 +191,25 @@ def check_key(cfg: dict, grid: str, key: str) -> None:
 
 
 def expand(grid: dict[str, list]) -> list[Combo]:
-    """Every combination of the grid's values (Cartesian product), in grid order."""
+    """Every combination of the grid's values (Cartesian product), in grid order. Names show
+    a value, or its position in the grid (#1, #2, ...) when it is a long structure."""
     keys = list(grid)
     combos = []
     for index, picks in enumerate(itertools.product(*(range(len(grid[k])) for k in keys))):
         values = {k: grid[k][i] for k, i in zip(keys, picks, strict=True)}
         name = ", ".join(
-            f"{k}={v}" if not isinstance(v, list | dict) else f"{k}=#{i + 1}"
+            f"{k}={v}" if _readable(v) else f"{k}=#{i + 1}"
             for (k, v), i in zip(values.items(), picks, strict=True)
         )
         combos.append(Combo(index, values, name))
     return combos
+
+
+def _readable(value: Any) -> bool:
+    """Short enough to name a combination by: a scalar, or a list of numbers (layer widths)."""
+    if isinstance(value, list):
+        return all(isinstance(v, int | float) for v in value)
+    return not isinstance(value, dict)
 
 
 def apply(cfg: dict, overrides: dict[str, Any]) -> dict:
@@ -236,7 +244,7 @@ def required_history(cfg: dict) -> int:
     )
     price = builder.lookbacks().get("prices")
     features = graph["features"]
-    longest = max(s["bars"] for s in features["list"])
+    longest = longest_window(features["list"])
     return max(features["min_history_bars"], longest, price - 1 if price else 0)
 
 
@@ -317,6 +325,7 @@ def _stage(
                     run_name=f"stage {stage} #{c.index} seed {seed}",
                 )
                 fold_val = summary[r.label]["fold_val_ic"]
+                fold_ret = summary[r.label]["fold_val_ic_return"]
                 rows.extend(
                     {
                         "stage": stage,
@@ -326,10 +335,21 @@ def _stage(
                         "fold": fold,
                         "label": r.label,
                         "val_ic": ic,
+                        "val_ic_return": ic_ret,
                         "epochs": len(h),
+                        "kept_epoch": kept,
                         "run_id": run_id,
                     }
-                    for fold, (ic, h) in enumerate(zip(fold_val, r.histories, strict=True), 1)
+                    for fold, (ic, ic_ret, h, kept) in enumerate(
+                        zip(
+                            fold_val,
+                            fold_ret,
+                            r.histories,
+                            run.kept_epochs(r.histories),
+                            strict=True,
+                        ),
+                        1,
+                    )
                 )
                 results[seed] = r
                 scores.append(summary[r.label]["val_ic"])

@@ -10,6 +10,7 @@ from gnns.config import ROOT
 from gnns.data import features, restrict, store, universe
 from gnns.data.snapshot import GraphSnapshot
 from gnns.graphs.base import GraphBuilder
+from gnns.graphs.features_only import FeaturesOnlyBuilder
 from gnns.graphs.macro import MacroGraphBuilder
 from gnns.graphs.sector_etf import SectorETFCorrelationBuilder
 
@@ -17,6 +18,7 @@ log = logging.getLogger(__name__)
 BUILDERS: dict[str, type[GraphBuilder]] = {
     "sector_etf_correlation": SectorETFCorrelationBuilder,
     "macro_sensitivity": MacroGraphBuilder,
+    "features_only": FeaturesOnlyBuilder,
 }
 
 

@@ -1,0 +1,70 @@
+# Stand-alone MLP strategy on the S&P 500 (docs/graphs/sp500_mlp.md, issue #29).
+# --- 1. CONSTRUCTION, FIXED ---
+builder: features_only      # no edges: every stock is scored from its own columns
+universe: sp500
+universe_filters:
+  - one_class_per_company: {by: adv_63}
+sources:
+  universe: {path: sp500/universe}              # dollar volume, adv, market cap
+  market: {path: benchmarks/1d, ticker: SPY}    # what beta_spy and idio_vol are against
+
+# --- 2. SHARED DATA SIDE: tuned in stage 1, then fixed for stage 2 ---
+# The windows are fixed in advance; the feature arms choose which columns the models see.
+params:
+  beta_bars: 252            # returns per SPY beta
+  idio_bars: 63             # returns per idiosyncratic volatility (its own SPY regression)
+  amihud_bars: 21           # sessions averaged in amihud
+  adv_short_bars: 20        # abn_volume = adv_short / adv_long; both must be adv_windows
+  adv_long_bars: 63         # of config/universes/sp500.yaml. turnover = adv_long / mktcap
+features:
+  min_history_bars: 252     # >= every window here; the built data allows at most 260
+  list:                     # frozen (issue #29): the reference's price features + high and max
+    - {name: momentum, bars: 5}
+    - {name: momentum, bars: 21}
+    - {name: momentum, bars: 63}
+    - {name: momentum, bars: 126}
+    - {name: momentum, bars: 252, skip: 21}
+    - {name: volatility, bars: 21}
+    - {name: volatility, bars: 63}
+    - {name: high_distance, bars: 252}
+    - {name: max_return, bars: 21}
+# Frozen (issue #29): size and liquidity, abnormal volume, market risk. 15 inputs in all.
+extra_model_features: [log_mktcap, turnover, amihud, abn_volume, beta_spy, idio_vol]
+# Training target (both models): the forward return unless set, e.g.
+# target: {neutralize: [volatility_63]}   # its rank net of volatility's, at each date
+
+# --- 3. MODEL, tuned in stage 1 ---
+model:
+  name: mlp
+  hidden: [16, 8]           # one width per hidden layer
+  dropout: 0.0              # fixed: the code default is 0.1
+  train: {lr: 0.01}         # this model's overrides of config.yaml train: (not seed)
+model_edge_attrs: []
+
+# --- 4. BASELINE, tuned in stage 2 ---
+baseline:                   # same inputs, no hidden layers
+  name: linear
+  train: {lr: 0.01}
+
+# --- EVALUATION, FIXED: overrides of config.yaml, key by key ---
+eval:
+  quantiles: 20             # about 25 names each, like the portfolio
+  factors:                  # reference rankings, signs fixed in advance
+    momentum_252_21: 1
+    momentum_126: 1
+    momentum_5: -1
+    volatility_63: -1
+    idio_vol: -1
+backtest:
+  top_k: 25
+  exit_rank: 50             # 2 x top_k, fixed in advance; never tuned
+  cost_bps: [0, 3, 6]
+
+# --- 5. SWEEP (gnns sweep): the frozen features, one combination x 3 seeds ---
+# Later arms and grids: docs/graphs/sp500_mlp.md, "Running the arms".
+sweep:
+  seeds: [0, 1, 2]
+  model_grid:
+    model.hidden: [[16, 8]]
+  baseline_grid:
+    baseline.train.lr: [0.01]

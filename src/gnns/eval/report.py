@@ -57,7 +57,7 @@ def make_charts(
     qrets = {
         label: metrics.quantile_returns(p, eval_cfg["quantiles"]) for label, p in preds.items()
     }
-    fold_ics = {label: _fold_ic(ics[label], p) for label, p in preds.items()}
+    fold_ics = {label: _fold_ic(p) for label, p in preds.items()}
     first_label = next(iter(preds))
 
     plots.ic_over_time(ics, eval_cfg["rolling_dates"], out / "1_ic_over_time.png")
@@ -74,16 +74,10 @@ def make_charts(
         plots.feature_correlation(*feature_corr, out / "11_feature_correlation.png")
 
 
-def _fold_ic(ic: pl.DataFrame, pred: pl.DataFrame) -> pl.DataFrame:
-    """(fold, mean_ic, test_year) from a run's per-date IC and its predictions."""
+def _fold_ic(pred: pl.DataFrame) -> pl.DataFrame:
+    """(fold, mean_ic, test_year) from a run's predictions."""
     folds = pred.group_by("fold").agg(test_year=pl.col("timestamp").min().dt.year().cast(pl.String))
-    return (
-        ic.join(pred.select("timestamp", "fold").unique(), on="timestamp")
-        .group_by("fold")
-        .agg(mean_ic=pl.col("ic").mean())
-        .join(folds, on="fold")
-        .sort("fold")
-    )
+    return metrics.fold_ic(pred).join(folds, on="fold").sort("fold")
 
 
 def _feature_corr(cfg: dict, data_root: str) -> tuple[np.ndarray, list[str]] | None:

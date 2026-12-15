@@ -160,6 +160,34 @@ def test_no_signal_is_not_invented(model):
     assert abs(r["test"]["mean_ic"]) < 0.2 and abs(r["test"]["ic_t"]) < 3
 
 
+def _weights(optimizer=None, **train_cfg) -> list[torch.Tensor]:
+    """Weights after a short fit, optionally with another optimizer class."""
+    data = make_data(40, 1.0, "own", dense=False, seed=0)
+    cfg = TRAIN | {"max_epochs": 5} | train_cfg
+    with pytest.MonkeyPatch.context() as m:
+        if optimizer is not None:
+            m.setattr(torch.optim, "AdamW", optimizer)
+        model, _ = train_model("mlp", data, 30, 10, cfg)
+    return [p.detach() for p in model.parameters()]
+
+
+def test_weight_decay_zero_is_exactly_adam_and_more_shrinks_the_weights():
+    adam = _weights(optimizer=torch.optim.Adam)
+    for cfg in ({}, {"weight_decay": 0.0}):
+        assert all(torch.equal(a, b) for a, b in zip(adam, _weights(**cfg), strict=True))
+    decayed = _weights(weight_decay=1.0)
+    assert sum(p.norm() for p in decayed) < sum(p.norm() for p in adam)
+
+
+def test_linear_learns_a_linear_signal():
+    data = make_data(240, 1.0, "own", dense=False, seed=0)
+    torch.manual_seed(0)
+    model, _ = train_fold(
+        build_model({"name": "linear"}, data[0]), data[:150], data[150:180], TRAIN, listmle, "cpu"
+    )
+    assert ic_summary(daily_ic(predict(model, data[180:], "cpu")))["mean_ic"] > 0.5
+
+
 COLUMNS = [f"f_{k}" for k in range(F)]
 
 

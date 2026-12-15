@@ -7,6 +7,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = ROOT / "config"
+# config.yaml blocks a graph file may override, key by key.
+GRAPH_OVERRIDES = ("eval", "backtest")
 
 
 def load_config() -> dict:
@@ -16,8 +18,23 @@ def load_config() -> dict:
     cfg = {**cfg, "data_root": "data", **machine}
     if name := cfg.get("graph"):
         graph = yaml.safe_load((CONFIG_DIR / "graphs" / f"{name}.yaml").read_text())
+        for block in GRAPH_OVERRIDES:
+            cfg |= _overridden(cfg, block, graph.pop(block, None), name)
         cfg["graph"] = {"name": name, **graph}
     return cfg
+
+
+def _overridden(cfg: dict, block: str, own: dict | None, name: str) -> dict:
+    """`{block: shared settings with the graph file's on top}`; nothing if it sets none."""
+    if not own:
+        return {}
+    shared = cfg.get(block) or {}
+    if unknown := sorted(own.keys() - shared.keys()):
+        raise ValueError(
+            f"config/graphs/{name}.yaml {block}: unknown keys {unknown}; "
+            f"valid: {sorted(shared)} (config/config.yaml)"
+        )
+    return {block: shared | own}
 
 
 def mlflow_tracking_uri() -> str:
